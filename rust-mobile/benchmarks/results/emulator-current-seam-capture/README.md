@@ -1,0 +1,7 @@
+# Current Android sentence-boundary digital capture
+
+A disposable Android 15 x86-64 emulator with ARM translation ran standard APK SHA-256 `594f5b1334f0eac936c5d443c07a877bcd14946370f59ff69b72b8cd96de4685` with locally staged Leokani and eSpeak assets. It read the five-sentence [fixture](../emulator-leokani-audio-current/book.json) and showed [book completion](playback-30.png); its crash buffer was empty. The 24 kHz mono PCM16 [digital capture](capture.wav) has SHA-256 `111c452b5a82b1fb9c7308d6f37abdbeb3170d68d23cefc3b72276ec3273b77c` and peak magnitude 714. A fixed-gain 16× [listening copy](listening.wav) and [screen recording](screen.mp4) are also retained; video and audio do not share a verified synchronization clock.
+
+A [contextual reference analysis](../leokani-seam-reference/README.md) located the last four synthesized buffers with strong but imperfect waveform correlations and found zero inferred extra samples at their three joins. The first boundary failed the matching threshold. The recording is an attenuated emulator digital mix, not a phone acoustic recording or a listening evaluation. It does not establish naturalness, independent acoustic word timing, startup continuity, performance under load, or behavior on the disconnected Moto.
+
+Reproduce with `python3 rust-mobile/benchmarks/results/emulator-current-seam-capture/run.py`, using the staged local Android SDK, model assets and current APK. The script creates and removes a private emulator and ADB server.

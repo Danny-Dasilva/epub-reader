@@ -1,0 +1,12 @@
+[package]
+name = "reader-ctc-wildcard-experiment"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+reader-audio = { path = "../../crates/reader-audio" }
+reader-tts = { path = "../../crates/reader-tts" }
+ort = { version = "=2.0.0-rc.11", default-features = false, features = ["std", "load-dynamic"] }
+serde_json = "1"

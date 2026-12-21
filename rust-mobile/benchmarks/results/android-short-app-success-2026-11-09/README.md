@@ -1,0 +1,11 @@
+# Synthetic short-stream app-path check
+
+An isolated benchmark debug APK was installed on the existing API 35 x86-64 `reader-test` emulator without wiping it. The emulator used `-gpu host` with an isolated Xvfb display and `LIBGL_ALWAYS_SOFTWARE=1`; audio output was disabled. The unique synthetic EPUB requested Leokani, loaded the installed model read-only, then substituted **1,000 silent PCM frames** through the debug benchmark hook. It exercised the app's playback service, Rust bounded queue, JNI output start and write, and Java `AudioTrack` drain.
+
+The run's [`synthetic_short_drain_complete` event](result.json) recorded `submitted_frames=1000`, `started=true`, `drain_completed=true`, and `error=null`. The app's drain completion requires its playback-head check to reach the submitted frame count. This is one synthetic emulator run: it is not a test of Leokani synthesis, acoustic output, real-phone latency, Bluetooth, older Android versions, or speech alignment. The zero underrun delta recorded before drain is not a measure of the full audible stream.
+
+The test APK SHA-256 was `4e214211635d3e816a5d91fd0c34c0a4eca8977169983806cfa0c0537660923d`. It was built before the later synthetic-title guard, so this result **does not test that guard or establish that the APK matches current benchmark source**. It does exercise the already-existing production output/drain implementation. The fixture SHA-256 was `71ba967a695e96f7066272fb0454b9cd125cdfac2d5e660c1d3cc3d7317a63b4`; raw events and the unique test filename are in `result.json` and `runner.log`. The runner and APK hashes in `hashes-after.txt` were recorded after the run only.
+
+The normal installed APK, its staged copy and JNI library, the library JSON, settings XML and book listing were backed up before installation. The normal APK was reinstalled and pulled back, and all six items compared byte-for-byte to backups afterward. The runner's unique fixture was confirmed absent. The normal APK was not launched as part of the restoration check.
+
+For a fresh test of the current guarded source, build a separate debug benchmark APK and follow the [isolated retry instructions](../android-short-app-attempt-2026-11-09/README.md). Preserve and verify existing device data before and after; do not use this benchmark build for normal reading.

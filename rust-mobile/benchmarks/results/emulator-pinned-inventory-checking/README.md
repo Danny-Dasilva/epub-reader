@@ -1,0 +1,7 @@
+# Compact timeline inventory-checking state
+
+On a 320 × 640 Android 15 x86-64 emulator with ARM translation, a diagnostic build kept the first retained-audio inventory poll pending for three seconds. The [checking capture](capture/frame-00.png) shows `Checking saved audio…` below the pinned sentence progress, and the later [settled capture](capture/settled.png) shows queue and sent-ahead counts instead. An initial [capture before consolidation](before-consolidation.png) showed the checking message repeated in the status area; the final build shows it once. The diagnostic run's crash buffer was empty.
+
+The temporary delay is enabled only by `diagnostic-inventory-checking-delay`, which is not a default feature. Thirty-three host timeline and queue tests passed, including unknown inventory, known empty and nonempty queues, and suppression during a seek preview. The subsequent normal Android release and debug-signed APK passed staged asset and v2 signature checks; its SHA-256 is `dafd656eaaa6a83a59a939fa9d31de56b6fe8b88e70960f5fe73733f70ab8a3d`.
+
+Correction: the checking capture displays the paragraph as well as the footer; its reading viewport is pixel-identical to the verified comparison capture in `../emulator-follow-start-jump/README.md`. This single fixture does not establish broader normal-start follow behavior. The test is silent, uses an artificial delay and synthetic book, and does not validate actual network/model loading, spoken TalkBack, physical-device layout, audio continuity, or word accuracy. The Moto was absent from ADB.

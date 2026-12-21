@@ -1,0 +1,5 @@
+# Contextual “it” Android comparison
+
+`run.py` launches a disposable Android 35 x86_64 emulator, stages the bundled Leokani and eSpeak models and the synthetic `book.json`, plays the reader, captures frames, and removes its emulator and temporary AVD. `NARRATOR_IT_VARIANT=baseline` installs the previous package from `/tmp/narrator-it-baseline.apk`; `candidate` installs the current debug APK. The prior APK had SHA-256 `864cac17d54c54095c9607184a732f5fec5e3b16bc037e461a58262c0f4ab041`; the candidate had SHA-256 `448318793476f8ae03626d1dec45c7a0c3a3d712f7420a2e7d9c1491284d4214`.
+
+The baseline displayed an incomplete-highlighting warning (for example, `baseline/frame-25.png`). The candidate showed word-level highlights including `candidate/frame-01.png` (“It”), `candidate/frame-03.png` (“2.5”), and `candidate/frame-05.png` (“meters”). Crash logs were empty. These separate silent emulator runs had different initial preparation timing; they do not measure audible alignment, transition quality, or physical-device performance.

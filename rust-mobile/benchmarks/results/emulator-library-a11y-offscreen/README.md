@@ -1,0 +1,7 @@
+# Off-screen library removal action
+
+The virtualized library can retain nearby off-screen cards in the accessibility tree. The Android bridge's generic click fallback synthesizes a touch at the node's coordinates, which did not reach an off-screen card. The removal action now dispatches directly, resolves the book's current sorted row and scrolls that row into view before showing confirmation. Touch removal uses the same book-identity check without changing its scroll behavior.
+
+On a disposable silent Android 15 x86_64 emulator with ARM translation and a 320 × 640 dp viewport, the [UI Automator test](LibraryA11yTest.java) scrolled a synthetic 12-book library, activated removal on an off-screen overscan card, verified that its confirmation intersected the library viewport and cancelled. It also checked scrolling back and forward, cancellation on a visible card and opening that card. The [test output](test-result.txt) passed and the sampled crash buffer was empty. A first attempt that only scrolled from the touch handler failed because the off-screen synthetic touch never reached it; the direct action is the tested correction.
+
+The opt-in accessibility APK SHA-256 was `b214e0656b6a0993e2ae2474615b5db652fd1c6b6a908a286f7cf4d0eb115ec1`. The normal APK was restored and verified (SHA-256 `347e70f7c645590ba71e8f8e6f125b444c98465d4784fb1ed45b7ad23a8534bd`). The bridge remains disabled by default. This does not validate spoken TalkBack, other off-screen actions, very tall rows, lifecycle behavior or physical devices.

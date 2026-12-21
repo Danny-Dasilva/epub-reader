@@ -1,0 +1,7 @@
+# Runtime display density
+
+A disposable Android 35 x86-64 emulator with ARM translation used a 1080×1920 display, no voice model and an empty library. The first candidate read density from the NDK app configuration. With an in-process change from 420 to 280 dpi, its reader UI retained the old scale, while restarting produced the smaller layout. An instrumented run showed the NDK configuration still reported 280 when changing in the opposite direction to 420.
+
+A revised diagnostic build (SHA-256 `f7928aae09511e828228492c4c3af9a1c43ca1f45e1bd0e81ca5229521d6d404`) read the activity's current resources and notified the GPUI window on a scale change. During a live 420→280 change, resource density reported 280 while the NDK configuration reported 420; the window scale changed from 2.625 to 1.75 and the process ID stayed 4799. The [layout updated](live-280.png), and a tap at the new location [opened Settings](settings-280.png). With the sheet open, the reverse 280→420 change returned the scale to 2.625 and [resized the sheet](settings-420.png). The temporary event logging was removed. The final source passed an Android release metadata check.
+
+This is a limited emulator observation of the library and settings sheet. Reader text, touch gestures beyond opening Settings, keyboard, accessibility, surface recreation, external displays, font scaling, audio and the physical Moto were not tested. The probe build was not installed on the Moto. A headless window unit test was added but not run on Android.

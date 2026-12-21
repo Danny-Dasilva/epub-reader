@@ -1,0 +1,5 @@
+# Chapter position labels
+
+The standard debug APK (SHA-256 `dd69a3a2084e761c6f252a8dc06ea00679fe5dc61cd0db28b05c698ae1af21ac`) ran on a disposable silent Android 15 x86-64 emulator with ARM translation at 320 × 640 pixels. [The UI Automator test](PositionTest.java) checked the accessibility summary before and after seeking from the first to the last sentence of a three-sentence chapter. It observed position 0% and 67%, respectively, without reporting completion; see [test output](test-result.txt) and [the narrow-screen capture](after.png). The crash buffer was empty and the emulator was stopped.
+
+The [initial test attempt](first-attempt.txt) incorrectly expected the playing-state `3/3` text after the missing-model error had already returned the app to the stopped-state `3 of 3` text. The revised test accepts both. Seven host progress tests also passed, including rounding just below completion. This test did not install a voice or check audio, spoken TalkBack, a physical device, or complete UI parity.

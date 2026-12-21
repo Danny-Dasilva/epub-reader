@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sentence transition listening test</title>
+<style>
+  body { font: 17px system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; color: #1b2430; }
+  fieldset { margin: 1rem 0; border: 1px solid #aab4bf; border-radius: .5rem; }
+  label { display: block; margin: .7rem 0; } audio { display: block; width: 100%; }
+  button, input, textarea { font: inherit; } button { padding: .5rem .9rem; margin: .3rem; }
+  textarea { width: 100%; box-sizing: border-box; } .error { color: #a01818; }
+  [hidden] { display: none !important; }
+</style>
+<h1>Sentence transition listening test</h1>
+<p>Compare two versions of the same spoken passage. Audio stays in this browser; export your choices when finished. Use the same output device and volume for both. Playing one version pauses the other. Across the session, each file appears on side A approximately equally often, in a randomized order.</p>
+<section id="setup">
+  <label>First audio file <input id="first" type="file" accept="audio/*"></label>
+  <label>Second audio file <input id="second" type="file" accept="audio/*"></label>
+  <label>Number of trials <input id="trials" type="number" min="1" max="20" value="4"></label>
+  <button id="start">Start comparison</button>
+</section>
+<section id="trial" hidden>
+  <p id="trial-number"></p>
+  <label>Version A<audio id="a" controls preload="metadata"></audio></label>
+  <label>Version B<audio id="b" controls preload="metadata"></audio></label>
+  <fieldset><legend>Which has more natural transitions between sentences?</legend>
+    <label><input type="radio" name="choice" value="a"> A</label>
+    <label><input type="radio" name="choice" value="b"> B</label>
+    <label><input type="radio" name="choice" value="equal"> About the same</label>
+    <label><input type="radio" name="choice" value="neither"> Neither sounds acceptable</label>
+  </fieldset>
+  <label>Optional notes <textarea id="notes" rows="2"></textarea></label>
+  <button id="next">Record choice</button>
+</section>
+<section id="done" hidden>
+  <h2>Comparison recorded</h2>
+  <p>The downloaded JSON contains file names, hashes, randomized assignments, choices and observed playback events. It may reveal the identities of your files. Playback events alone do not prove that you heard the audio.</p>
+  <button id="download">Download results</button>
+  <button id="restart">Start again</button>
+</section>
+<p id="error" class="error" role="alert"></p>
+<script type="module" src="./listening.js"></script>
+</html>

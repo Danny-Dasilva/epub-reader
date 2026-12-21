@@ -1,0 +1,11 @@
+[package]
+name = "android-ctc-thread-study"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+reader-align = { path = "../../crates/reader-align" }
+serde_json = "1"

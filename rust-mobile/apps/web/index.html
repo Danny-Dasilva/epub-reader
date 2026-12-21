@@ -1,0 +1,437 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <title>Narrator Reader</title>
+  <style>
+    @font-face{font-family:"Crimson Pro";font-style:normal;font-weight:200 900;font-display:swap;
+      src:url("./assets/fonts/crimson-pro-vietnamese.woff2") format("woff2");
+      unicode-range:U+102-103,U+110-111,U+128-129,U+168-169,U+1A0-1A1,U+1AF-1B0,U+300-301,U+303-304,U+308-309,U+323,U+329,U+1EA0-1EF9,U+20AB}
+    @font-face{font-family:"Crimson Pro";font-style:normal;font-weight:200 900;font-display:swap;
+      src:url("./assets/fonts/crimson-pro-latin-ext.woff2") format("woff2");
+      unicode-range:U+100-2BA,U+2BD-2C5,U+2C7-2CC,U+2CE-2D7,U+2DD-2FF,U+304,U+308,U+329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
+    @font-face{font-family:"Crimson Pro";font-style:normal;font-weight:200 900;font-display:swap;
+      src:url("./assets/fonts/crimson-pro-latin.woff2") format("woff2");
+      unicode-range:U+??,U+131,U+152-153,U+2BB-2BC,U+2C6,U+2DA,U+2DC,U+304,U+308,U+329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+    :root{color-scheme:dark;--bg:#0a0a0a;--surface:#141414;--elevated:#1a1a1a;--text:#e5e5e5;--muted:#a3a3a3;--border:#343434;--selected:#22152e;--accent:#a855f7;--word-mark:#592f81;--word-ink:#e5e5e5;--search-mark:#3a204e;font-family:system-ui,sans-serif;background:var(--bg);color:var(--text);scrollbar-color:var(--muted) var(--bg);scrollbar-width:thin}
+    :root[data-theme="light"]{color-scheme:light;--bg:#fff;--surface:#f8f8f8;--elevated:#eee;--text:#1a1a1a;--muted:#555;--border:#d1d1d1;--selected:#e8f4fd;--word-mark:#bae6fd;--word-ink:#1a1a1a;--search-mark:#bae6fd}
+    :root[data-theme="sepia"]{color-scheme:light;--bg:#f5ede3;--surface:#faf6f0;--elevated:#ebe3d7;--text:#1a1612;--muted:#5c534a;--border:#c4b59d;--selected:#fff3c4;--word-mark:#e8d48a;--word-ink:#1a1612;--search-mark:#e8d48a}
+    :root{
+      --timeline-passed:#8144ba;--timeline-current:#a855f7;--timeline-aligned:#53a886;--timeline-retained:#c06016;
+      --timeline-queued:#f97316;--timeline-partly-sent:#9b811e;--timeline-preparing:#e8741f;--timeline-waiting:#9b4c15;
+      --timeline-unavailable:#ef6666;--timeline-prepared-earlier:#4f809d;--timeline-pending:#636363;
+      --timeline-passed-fill:#5a3082;--timeline-pending-fill:#1d1d1d;--timeline-retained-fill:#9a4a12;
+      --timeline-queued-fill:var(--timeline-retained-fill);--timeline-preparing-fill:#47260f;--timeline-waiting-fill:#5f3010;
+    }
+    :root:is([data-theme="light"],[data-theme="sepia"]){
+      --timeline-passed:#75419d;--timeline-current:#7437a3;--timeline-aligned:#21764d;--timeline-retained:#a34a0a;
+      --timeline-queued:#b94b06;--timeline-preparing:#9b4d10;--timeline-waiting:#723907;
+      --timeline-unavailable:#a12a2a;--timeline-prepared-earlier:#436381;--timeline-pending:#77716a;
+      --timeline-passed-fill:var(--timeline-passed);--timeline-pending-fill:var(--timeline-pending);
+      --timeline-retained-fill:var(--timeline-retained);--timeline-queued-fill:var(--timeline-queued);
+      --timeline-preparing-fill:var(--timeline-preparing);
+      --timeline-waiting-fill:var(--timeline-waiting);
+    }
+    :root[data-word-timing="asr"]{--word-mark:#27976e;--word-ink:#0a0a0a}
+    :root[data-word-timing="asr"][data-theme="light"],:root[data-word-timing="asr"][data-theme="sepia"]{--word-mark:#6ee7b7;--word-ink:#0a0a0a}
+    *{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--text);line-height:1.6}
+    .shell{max-width:46rem;margin:auto;padding:0 1rem}
+    .reader-header{position:sticky;top:0;z-index:3;background:var(--surface);border-bottom:1px solid var(--border)}
+    .reader-header:has(#show-library:not([hidden])){background:var(--bg)}
+    :root:not([data-theme="light"],[data-theme="sepia"]) .reader-header:has(#show-library:not([hidden])){border-bottom-color:#262626}
+    .header-row{min-height:3.75rem;display:flex;align-items:center;gap:.75rem}.header-row h1{font-size:1.05rem;letter-spacing:.02em;margin:0;flex:1}
+    #show-library,#show-search{white-space:nowrap}
+    #chapter{flex:1;min-width:0;text-overflow:ellipsis}
+    .header-icon{display:none}
+    .header-row:has(#show-library:not([hidden])){flex-wrap:nowrap;gap:8px;padding-inline:16px}
+    .header-row:has(#show-library:not([hidden])) :is(#show-library,#show-search,#chapter){background:transparent;border-color:transparent}
+    .header-row :is(#show-library,#show-search):not([hidden]){display:grid;place-items:center;width:48px;min-height:48px;padding:0;flex:none}
+    :is(#show-library,#show-search) .header-icon{display:block}
+    .header-row:has(#show-library:not([hidden])) #chapter{min-height:44px;text-align-last:center;font-size:max(14px,.875rem);font-weight:500}
+    .back-icon{width:11px;height:11px;border:solid currentColor;border-width:0 0 2px 2px;transform:rotate(45deg)}
+    .search-icon{width:13px;height:13px;position:relative;border:2px solid currentColor;border-radius:50%;margin:-2px 2px 0 0}
+    .search-icon::after{content:"";position:absolute;width:7px;height:2px;top:9px;left:8px;background:currentColor;transform:rotate(45deg);transform-origin:left center}
+    #show-search[aria-expanded="true"] .search-icon{width:16px;height:16px;margin:0;border:0}
+    #show-search[aria-expanded="true"] .search-icon::before,
+    #show-search[aria-expanded="true"] .search-icon::after{content:"";position:absolute;width:14px;height:2px;top:7px;left:1px;background:currentColor;transform-origin:center}
+    #show-search[aria-expanded="true"] .search-icon::before{transform:rotate(-45deg)}
+    :root:has(#library-view:not([hidden])) .header-row{max-width:58rem}
+    input,select,button,summary{font:inherit;color:inherit} button,select,input[type="search"]{background:var(--elevated);border:1px solid var(--border);border-radius:.5rem;padding:.45rem .65rem;min-height:2.75rem}
+    button,summary{cursor:pointer} button:disabled,select:disabled,input:disabled{opacity:.55;cursor:default}
+    button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible,.sentence:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+    .header-settings{position:relative}.header-settings summary{list-style:none;min-height:2.75rem;display:flex;align-items:center;gap:.3rem;padding:0 .8rem;border:1px solid var(--border);border-radius:.5rem;background:var(--elevated)}
+    .header-settings summary{white-space:nowrap}.header-settings summary::-webkit-details-marker{display:none}.settings-panel{position:absolute;right:0;top:calc(100% + .4rem);width:min(22rem,calc(100vw - 2rem));max-height:70vh;overflow:auto;padding:1rem;border:1px solid var(--border);border-radius:.75rem;background:var(--surface);box-shadow:0 1rem 2rem #0006;display:grid;gap:.8rem}
+    .settings-panel label{display:flex;align-items:center;justify-content:space-between;gap:.75rem}.settings-panel [hidden]{display:none}.settings-panel label input[type="checkbox"]{width:1.15rem;height:1.15rem;accent-color:var(--accent)}.settings-panel select{max-width:65%}.settings-row{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}.settings-row label{flex:1}.settings-row input[type="range"]{min-width:4rem;max-width:8rem;accent-color:var(--accent)}
+    .follow-setting{min-height:44px;cursor:pointer}
+    :is(#follow-position-row,#playback-speed-settings){min-inline-size:0;margin:0;border:0;padding:0}
+    :is(#follow-position-row,#playback-speed-settings) legend{padding:0;margin-bottom:.35rem;color:var(--muted);font-size:.875rem}
+    .follow-choices{display:flex;flex-wrap:wrap;gap:.5rem}
+    .settings-panel .follow-choice{position:relative;flex:1;min-width:44px;cursor:pointer}
+    .follow-choice input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+    .follow-choice span{display:grid;place-items:center;width:100%;min-height:44px;padding:.25rem .5rem;border:1px solid var(--border);border-radius:.5rem;background:var(--bg);color:var(--text)}
+    .follow-choice input:checked + span{border-color:var(--accent);background:var(--accent);color:#0a0a0a}
+    .follow-choice input:focus-visible + span{outline:2px solid var(--accent);outline-offset:2px}
+    @media(forced-colors:active){.follow-choice input:checked + span{border-color:Highlight;text-decoration:underline}}
+    #settings-chapters{min-inline-size:0}
+    #settings-chapters h3{margin:0 0 .4rem;color:var(--muted);font-size:.875rem;font-weight:600}
+    .settings-chapter-pages{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem;margin-bottom:.5rem}
+    #settings-chapter-range{flex-basis:100%;color:var(--muted);font-size:.85rem}
+    #settings-chapter-list{display:grid;gap:.25rem;padding:0;margin:0;list-style:none}
+    #settings-chapter-list button{display:flex;align-items:center;gap:.6rem;width:100%;min-height:44px;text-align:start;overflow-wrap:anywhere}
+    #settings-chapter-list button[aria-current]{background:var(--selected);border-color:var(--accent)}
+    .settings-chapter-number{color:var(--muted);font-variant-numeric:tabular-nums}
+    .sleep-active{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:6px 8px;border:1px solid var(--accent);border-radius:.5rem;background:var(--bg)}
+    #sleep-countdown{font-variant-numeric:tabular-nums;font-size:.85rem}
+    #cancel-sleep{min-width:44px;min-height:44px;padding:4px 8px;font-size:.8rem}
+    #status{margin:.5rem 0;color:var(--muted);font-size:.85rem}#playback-recovery p{margin:.25rem 0;color:var(--text);font-size:.85rem}#playback-recovery button{margin-bottom:.4rem;min-height:44px}.muted{color:var(--muted)}
+    .search-panel{position:absolute;inset:100% 0 auto;display:flex;flex-direction:column;overflow:hidden;background:var(--surface);border:1px solid var(--border);border-radius:0 0 .75rem .75rem;box-shadow:0 .6rem 1.5rem #0006;padding-inline:12px}
+    .search-panel[hidden]{display:none}
+    .search-controls{display:flex;align-items:center;gap:6px;padding-block:8px;font-size:.85rem}
+    .search-controls input{flex:1;min-width:0;min-height:44px;padding:4px 10px;line-height:1.25}
+    .search-controls input::-webkit-search-cancel-button{display:none}
+    .search-controls button{min-width:44px;min-height:44px;padding:4px 8px}
+    .search-body{min-height:0;overflow-y:auto;overscroll-behavior-y:contain}
+    .search-status{color:var(--muted);font-size:.8rem;line-height:1.25}.search-pages{display:flex;gap:8px;margin:4px 0}.search-pages[hidden]{display:none}.search-pages button{min-height:44px;padding:4px 10px;font-size:.8rem;line-height:1.25}
+    .results button{display:block;text-align:left;margin:6px 0;width:100%;padding:8px 10px;font-size:.85rem;line-height:1.3}.search-result-chapter{display:block;color:var(--muted);font-size:.75rem;font-weight:600;letter-spacing:.06em;text-transform:uppercase}.search-result-location{display:block;color:var(--muted);font-size:.75rem}.search-result-text{display:block;overflow-wrap:anywhere}.search-result-text mark{background:var(--search-mark);color:var(--text);border-radius:.15rem;padding:0 .05em}
+    #status:empty{display:none}.library-view{max-width:58rem;padding-block:1.5rem 2rem}.library-view h2{margin:0 0 1rem;font:500 1.55rem Georgia,serif}
+    .reader-header #book-feedback{display:flow-root;max-width:46rem;margin:auto;padding:0 12px}#opening-book{margin:.5rem 0;font-size:.85rem}#import-recovery{max-width:34rem;margin:4px 0 8px;padding:12px;border:1px solid var(--border);border-radius:.75rem;background:var(--elevated);font-size:.85rem;line-height:1.35;overflow-wrap:anywhere}#import-error{margin:4px 0 8px}.import-actions{display:flex;flex-wrap:wrap;gap:8px}.import-actions button{min-width:44px;min-height:44px;padding:4px 6px;font-size:.8rem}.import-actions button:first-child{background:var(--text);color:var(--bg)}
+    #drop-book{display:block;width:100%;margin:0 0 1.5rem;padding:1rem;border-style:dashed;background:var(--surface)}
+    #drop-book:hover:not(:disabled),#drop-book.drag-over{background:var(--elevated);border-color:var(--accent)}
+    .book-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1.25rem 1rem;margin:0;padding:0;list-style:none}
+    @media(min-width:640px){.book-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+    @media(min-width:768px){.book-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+    @media(min-width:1024px){.book-grid{grid-template-columns:repeat(5,minmax(0,1fr))}}
+    .book-card{position:relative;min-width:0}.book-open{display:flex;flex-direction:column;align-items:stretch;gap:.4rem;width:100%;text-align:start;line-height:1.35;color:inherit;text-decoration:none;border-radius:.6rem}.book-open:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.book-open[aria-disabled="true"]{opacity:.55;cursor:default}
+    .book-cover{position:relative;display:grid;place-items:center;aspect-ratio:2/3;overflow:hidden;border:1px solid var(--border);border-radius:.6rem;background:var(--elevated);color:var(--muted)}
+    .book-cover img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}.book-cover-fallback{margin:2.75rem .65rem 1.5rem;text-align:center;font:1rem/1.3 Georgia,serif;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden}
+    .book-title{font-weight:600;overflow-wrap:anywhere}.book-author,.book-progress-label{font-size:.85rem;color:var(--muted);overflow-wrap:anywhere}.book-progress{position:absolute;inset:auto 0 0;height:.3rem;background:#0a0a0a}.book-progress-value{display:block;height:100%;background:#c9a227}.book-open:hover .book-cover{border-color:#c9a227}
+    .book-remove{position:absolute;top:.3rem;right:.3rem;width:2.75rem;padding:0;border-radius:50%;background:#141414e8;color:#e5e5e5;border-color:#525252;font-size:1.35rem;line-height:1}
+    .continue-reading{max-width:34rem;margin:0 0 2rem;padding:1rem;background:var(--surface);border:1px solid var(--border);border-radius:.75rem;overflow-wrap:anywhere}
+    .continue-reading h2{margin-bottom:.55rem}.continue-reading h3,.continue-reading p{margin:.15rem 0}.continue-reading h3{font-size:1rem}.continue-reading p{font-size:.85rem;color:var(--muted)}
+    .continue-book:has(> .book-cover:not([hidden])){display:grid;grid-template-columns:3.25rem minmax(0,1fr);align-items:start;gap:.75rem}.continue-book .book-cover[hidden]{display:none}.continue-book progress{width:100%;height:.45rem;accent-color:#c9a227}
+    .continue-actions{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.75rem}.continue-actions button:first-child{background:var(--text);color:var(--bg);font-weight:600}
+    main{min-height:35vh;padding-top:1.5rem;padding-bottom:17rem;font-family:"Crimson Pro",Georgia,serif;font-size:var(--reader-size,1.25rem);line-height:1.9;letter-spacing:.01em}
+    main .block-paragraph{margin:0 0 1.5em}
+    main .chapter-title{text-align:center;font-weight:500;font-size:1.3em;margin:.35rem 0 2rem}main .block-heading{font-weight:600;margin:1.5em 0 .75em;text-indent:0}main h1.block-heading{font-size:1.75em}main h2.block-heading{font-size:1.5em}main h3.block-heading{font-size:1.25em}main h4.block-heading,main h5.block-heading,main h6.block-heading{font-size:1.1em}main .block-list-item{margin-left:2em;margin-bottom:.75em;text-indent:1em}main .block-list-item.level-2{margin-left:3em}main .block-list-item.level-3{margin-left:4em}main blockquote{border-left:3px solid var(--border);padding-left:1.25em;margin:1.5em 0;font-style:italic;color:var(--muted)}.chapter-overline{text-align:center;font:500 .7rem system-ui,sans-serif;letter-spacing:.15em;text-transform:uppercase;color:var(--muted)}main img{display:block;max-width:100%;max-height:32rem;margin:1rem auto}
+    main{padding-bottom:max(17rem,calc(var(--playback-footer-height,0px) + var(--voice-loading-height,0px) + 1rem))}
+    .chapter-window{display:flow-root}
+    .page-indicator{position:fixed;top:50%;left:clamp(.5rem,3vw,2rem);transform:translateY(-50%);font:.8rem Georgia,serif;font-variant-numeric:tabular-nums;color:var(--muted);pointer-events:none}
+    @media(max-width:900px){.page-indicator{display:none}}
+    .chapter-end{margin-top:3rem;padding-top:1rem;border-top:1px solid var(--border);text-align:center;font:.85rem/1.6 system-ui,sans-serif;color:var(--muted)}
+    .chapter-end button{background:var(--text);color:var(--bg);padding-inline:1.25rem;font-weight:600}
+    .sentence{cursor:pointer;border-radius:.2rem;transition:background-color .2s ease}.sentence.selected{background:var(--selected)}.sentence.selected.audio-active{box-shadow:inset 0 -2px 0 var(--word-mark)}.sentence.audio-played:not(.selected){color:var(--muted)}
+    .sentence.audio-queued:not(.selected){background:rgba(249,115,22,.12)}:root[data-theme="dark"] .sentence.audio-queued:not(.selected){background:rgba(249,115,22,.16)}:root[data-theme="sepia"] .sentence.audio-queued:not(.selected){background:rgba(249,115,22,.14)}
+    .sentence.audio-failed{background:rgba(239,68,68,.08)}:root[data-theme="dark"] .sentence.audio-failed{background:rgba(239,68,68,.12)}
+    .sentence.audio-preparing:not(.selected){background:rgba(255,140,50,.10);animation:sentence-preparation 1.8s ease-in-out infinite}@keyframes sentence-preparation{0%,100%{background:rgba(255,140,50,.08)}50%{background:rgba(255,140,50,.18)}}@media(prefers-reduced-motion:reduce){.sentence.audio-preparing:not(.selected){animation:none}.sentence{transition:none}}
+    ::highlight(narrator-spoken-prefix){color:var(--muted)}
+    ::highlight(narrator-spoken-word){background:var(--word-mark);color:var(--word-ink)}
+    .player{--player-height:45vh;position:fixed;bottom:0;left:0;right:0;z-index:2;background:linear-gradient(var(--bg),var(--surface));border-top:1px solid var(--border);padding-bottom:env(safe-area-inset-bottom);max-height:var(--player-height);overflow:hidden}.player[hidden]{display:none}.player>.shell{display:flex;flex-direction:column;height:var(--held-player-height,auto);max-height:calc(var(--player-height) - env(safe-area-inset-bottom) - 1px)}
+    :root:not([data-theme="light"],[data-theme="sepia"]) .player{border-top-color:#262626}
+    .chapter-timeline{display:grid;gap:.2rem;min-height:0;flex:0 1 auto;overflow-y:auto}.chapter-track-wrap{position:sticky;top:0;z-index:1;background:var(--bg)}.chapter-timeline input{display:block;appearance:none;width:100%;height:44px;margin:0;padding:0;border:0;background:transparent;cursor:pointer;touch-action:none}
+    .player[data-seek-held] .chapter-timeline{flex-grow:1;align-content:start}
+    .chapter-timeline input::-webkit-slider-runnable-track{height:12px;background:var(--timeline-fill-background) top/100% 10px no-repeat,var(--timeline-background,var(--timeline-pending));border-radius:6px}
+    .chapter-timeline input::-moz-range-track{height:12px;background:var(--timeline-fill-background) top/100% 10px no-repeat,var(--timeline-background,var(--timeline-pending));border-radius:6px}
+    .chapter-timeline input::-webkit-slider-thumb{appearance:none;width:7px;height:18px;margin-top:-3px;background:transparent;border:0}.chapter-timeline input::-moz-range-thumb{width:7px;height:18px;background:transparent;border:0}
+    .chapter-marker{position:absolute;top:50%;left:clamp(3.5px,var(--chapter-marker-position,0%),calc(100% - 3.5px));width:5px;height:16px;background:var(--timeline-current);border:1px solid var(--bg);box-shadow:0 0 0 1px var(--text);border-radius:6px;transform:translate(-50%,-50%);pointer-events:none}
+    .chapter-marker.failed{background:var(--timeline-unavailable)}
+    .chapter-seek-marker{position:absolute;top:50%;left:clamp(6.5px,var(--chapter-seek-position),calc(100% - 6.5px));width:11px;height:14px;border:1px solid var(--text);box-shadow:0 0 0 1px var(--bg);border-radius:3px;transform:translate(-50%,-50%);pointer-events:none}
+    .chapter-hover{position:fixed;z-index:3;left:var(--hover-left,0px);bottom:calc(var(--playback-footer-height,0px) + var(--voice-loading-height,0px) + 4px);width:max-content;max-width:var(--hover-max-width,calc(100vw - 16px));overflow-wrap:anywhere;padding:0 .4rem;border:1px solid var(--border);border-radius:.3rem;background:var(--elevated);color:var(--text);font-size:.7rem;line-height:1.4;pointer-events:none}
+    .chapter-seek-preview{position:fixed;z-index:3;left:50%;bottom:calc(var(--playback-footer-height,0px) + var(--voice-loading-height,0px));width:min(calc(100% - 2rem),44rem);transform:translateX(-50%);padding:.25rem .65rem;border:1px solid var(--border);border-radius:.3rem;background:var(--elevated);color:var(--text);font-size:.85rem;pointer-events:none}.chapter-seek-preview .muted{display:block}
+    .chapter-hover::before,#chapter-preview-state::before{content:"";display:inline-block;width:.65em;height:.65em;margin-inline-end:.4em;border-radius:50%;background:var(--state-dot)}
+    #chapter-preview-state{white-space:nowrap}
+    .chapter-details{font-size:.85rem}.chapter-timeline-summary{min-height:2.75rem;display:grid;grid-template:'position eta' auto 'queue details' auto / minmax(0,1fr) auto;align-content:center;align-items:baseline;gap:.15rem .6rem;list-style:none}.chapter-timeline-summary::-webkit-details-marker{display:none}#chapter-position{grid-area:position}#chapter-eta{grid-area:eta;text-align:right}#chapter-queue{grid-area:queue}.chapter-details-toggle{grid-area:details;justify-self:end;text-align:end;white-space:nowrap}.chapter-details-caption::after{content:' ▾'}.chapter-details[open] .chapter-details-caption::after{content:' ▴'}.chapter-details-grid{display:flex;flex-wrap:wrap;gap:.4rem 1.2rem;padding:.3rem 0 .5rem}
+    #chapter-tts-compact{display:none;font-variant-numeric:tabular-nums}
+    #chapter-queue span{display:inline-block;max-width:100%;white-space:pre-wrap}
+    .chapter-timeline:has(> #chapter-activity:not([hidden])){display:flex;flex-direction:column}
+    #chapter-activity{flex:none;max-height:3.75em;overflow-y:auto;overscroll-behavior-y:contain;font-size:.8rem;line-height:1.25}
+    .player[data-seek-held] #chapter-activity{height:var(--held-activity-height)}
+    #chapter-activity > #playback-wait:empty{display:none}
+    #chapter-activity > #chapter-queue{display:block}
+    .chapter-timeline:has(> #chapter-activity:not([hidden])) .chapter-timeline-summary{flex:none;min-height:44px;gap:2px 8px;font-size:.8rem;line-height:1.25}
+    .chapter-timeline:has(> #chapter-activity:not([hidden])) > #chapter-stats{flex:0 1 auto;min-height:0;overflow-y:auto}
+    .timeline-key{display:flex;flex-wrap:wrap;gap:.35rem 1rem;padding:0 0 .5rem;font-size:.8rem}.timeline-key span{display:inline-flex;align-items:center;gap:.35rem}.timeline-key i{width:.65rem;height:.65rem;border-radius:50%;flex:none}
+    #chapter-stats{font-size:.85rem}
+    @supports selector(details::details-content){
+      .chapter-timeline{display:flex;flex-direction:column}
+      /* The queue and Details scroll independently in the bottom player. */
+      .chapter-timeline:has(> #chapter-activity:not([hidden])){scrollbar-width:none}
+      .chapter-track-wrap,#playback-wait,#chapter-timeline > #chapter-stats,.chapter-timeline-summary{flex:none}
+      .chapter-details[open],.chapter-details[open]::details-content{display:flex;flex-direction:column;min-height:0}
+      #chapter-details-body{min-height:0;overflow-y:auto;overscroll-behavior-y:contain}
+    }
+    :is(#chapter-details-body,.chapter-timeline > #chapter-stats):focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+    @media(min-width:768px){
+      .chapter-timeline:has(> #chapter-activity:not([hidden])) .chapter-timeline-summary{grid-template:'position eta details' auto / auto minmax(0,1fr) auto}
+      .chapter-timeline > #chapter-stats{padding:0}
+      .chapter-timeline > #chapter-stats > :is(#chapter-tts,#chapter-aligned){order:-1}
+    }
+    @media(max-width:767px){
+      .chapter-timeline > #chapter-stats{display:none}
+      #chapter-tts-compact:not([hidden]){display:block}
+    }
+    @media(min-width:481px) and (max-width:767px){
+      .chapter-timeline:has(> #chapter-activity:not([hidden])) .chapter-timeline-summary{grid-template:'position details' auto 'eta details' auto / minmax(0,1fr) auto}
+      .chapter-timeline:has(> #chapter-activity:not([hidden])) #chapter-eta{text-align:start}
+      .player:has(#chapter-activity:not([hidden])) .transport > button,.player:has(#chapter-activity:not([hidden])) .transport > #reader-options > summary{height:52px;min-height:52px;padding:0;font-size:16px;white-space:nowrap}
+      .player:has(#chapter-activity:not([hidden])) .transport > #play{font-size:0}
+    }
+    .transport{display:flex;flex-shrink:0;justify-content:space-between;align-items:center;gap:.2rem;padding:.2rem 0 .55rem}
+    .transport > button,.transport > .header-settings > summary{min-width:44px;border:0;border-radius:999px;background:transparent}
+    .transport > #play{position:relative;width:72px;height:52px;min-width:64px;background:var(--text);color:var(--bg);font-size:0}
+    .transport #play::before{content:"";display:block;margin:auto;width:14px;height:14px;background:currentColor;clip-path:polygon(15% 0,100% 50%,15% 100%)}
+    .transport #play[title="Pause"]::before{clip-path:none;background:linear-gradient(to right,currentColor 0 35%,transparent 35% 65%,currentColor 65% 100%)}
+    .transport #play[data-loading] > span,.transport #play[data-loading]::before{visibility:hidden}
+    .transport #play[data-loading]::after{content:"";position:absolute;inset:0;margin:auto;box-sizing:border-box;width:16px;height:16px;border:2px solid currentColor;border-top-color:transparent;border-radius:50%;animation:voice-loading-spin 1s linear infinite;pointer-events:none}
+    @keyframes voice-loading-spin{to{transform:rotate(360deg)}}
+    @media(prefers-reduced-motion:reduce){.transport #play[data-loading]::after{animation:none}}
+    @media(forced-colors:active){.transport #play::before,.transport #play[data-loading]::after{forced-color-adjust:none;color:ButtonText}}
+    .transport > .header-settings > summary{justify-content:center;position:relative}
+    .transport .header-settings .header-action-text{display:none}
+    .transport .header-settings .header-icon{display:block}
+    .transport .settings-panel{position:fixed;top:auto;right:max(10px,calc((100vw - 44rem) / 2));bottom:calc(var(--playback-footer-height,0px) + 6px);width:min(22rem,calc(100vw - 20px));max-height:min(70dvh,calc(100dvh - var(--playback-footer-height,0px) - 12px))}
+    .transport #sleep-indicator:not(:empty){position:absolute;inset:5px 5px auto auto;width:6px;height:6px;border-radius:50%;background:var(--accent);font-size:0}
+    .player:has(#reader-options[open]){z-index:4}
+    #playback-rate{cursor:pointer;min-width:44px;text-align:center;padding-inline:.25rem;color:var(--muted);font-size:.875rem;font-weight:600}
+    #playback-rate:hover,#playback-rate:focus-visible,#playback-rate[aria-expanded="true"]{color:var(--text)}
+    .playback-speed-menu{position:fixed;inset:auto auto calc(var(--playback-footer-height,0px) + 6px) max(8px,calc((100vw - 44rem) / 2));margin:0;width:min(7rem,calc(100vw - 16px));max-height:calc(100dvh - var(--playback-footer-height,0px) - 12px);padding:4px;border:1px solid var(--border);border-radius:.5rem;background:var(--elevated);color:var(--text);box-shadow:0 .5rem 1.25rem #0006;overflow-y:auto;overscroll-behavior:contain}
+    .playback-speed-menu button{display:block;width:100%;min-height:44px;padding:.2rem .4rem;border:1px solid transparent;background:transparent;font-size:.875rem}
+    :is(.playback-speed-menu,#playback-speed-settings) button:is(:hover,[aria-pressed="true"]){background:var(--selected)}
+    :is(.playback-speed-menu,#playback-speed-settings) button[aria-pressed="true"]{border-color:var(--accent);font-weight:600}
+    .playback-speed-menu button:focus-visible{outline-offset:-3px}
+    .playback-speed-presets{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.5rem}
+    .playback-speed-presets button{min-height:44px;padding:.25rem;font-size:.875rem}
+    .voice-loading{position:fixed;z-index:2;inset:auto 0 var(--playback-footer-height,0px);display:flex;justify-content:center;align-items:center;gap:.55rem;padding:.25rem .75rem;background:var(--bg);font-size:.75rem;overflow-wrap:anywhere}.voice-loading[hidden],.voice-loading:has(~ .player[hidden]){display:none}.voice-loading progress{width:4.5rem;flex-shrink:0;accent-color:var(--accent)}
+    @media(max-width:480px), (min-width:540px) and (max-height:360px){
+      .header-row{gap:.5rem;flex-wrap:wrap}.header-settings{position:static}
+      .settings-panel{right:10px;width:min(22rem,calc(100% - 20px));grid-template-columns:minmax(0,1fr);gap:8px;padding:12px}
+      .settings-panel label{min-width:0;min-height:44px;gap:8px}
+      .settings-panel select{min-width:0;max-width:60%;text-overflow:ellipsis}
+      .settings-panel :is(button,select){min-height:44px;padding:4px 8px;line-height:1.25}
+      .settings-row input[type="range"]{min-width:0;width:52%}
+      .reader-header:has(#show-library:not([hidden])){display:flex;flex-direction:column;max-height:calc(100dvh - var(--playback-footer-height,0px) - var(--voice-loading-height,0px))}
+      .header-row:has(#show-library:not([hidden])){width:100%;min-height:56px;flex:none}
+      .header-row:has(#show-library:not([hidden])) .header-settings summary{justify-content:center;position:relative}
+      .header-row:has(#show-library:not([hidden])) #sleep-indicator:not(:empty){position:absolute;inset:5px 5px auto auto;width:6px;height:6px;border-radius:50%;background:var(--accent);font-size:0}
+      .reader-header #book-feedback{width:100%;min-height:0;overflow:auto}
+      .chapter-timeline-summary{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 8px;font-size:.8rem;line-height:1.25}
+      .chapter-details-toggle{display:inline-flex;flex-wrap:wrap;justify-content:flex-end;align-items:baseline;gap:0 .5rem;max-width:100%;margin-inline-start:auto}
+      #chapter-tts-compact{font-size:.875em}
+      /* Seven 44px targets plus the thin scrollbar fit a 320px viewport. */
+      .player>.shell{padding-inline:3px}.chapter-timeline,#playback-recovery{margin-inline:9px}
+      .transport{gap:0;flex-wrap:wrap;padding:4px 0}
+      .transport > :is(button,select),.transport > .header-settings > summary{width:44px;min-width:44px;height:52px;min-height:52px;padding:0;flex:none;font-size:16px}
+      .transport > #play{width:clamp(48px,calc(100% - 264px),72px);min-width:48px}
+      #playback-rate{font-size:15px}
+      .transport > :is(button,select):focus-visible,.transport > .header-settings > summary:focus-visible{outline-offset:-2px}
+      .player{--player-height:52vh}
+      .voice-loading{line-height:1.25;padding-bottom:6px}
+      .voice-loading progress{width:min(4.5rem,28%)}
+    }
+    @media(max-width:359px){
+      .player>.shell{padding-inline:0}
+      .chapter-timeline,#playback-recovery{margin-inline:12px}
+      .transport > #play{min-width:44px;width:clamp(44px,calc(100% - 264px),72px)}
+    }
+    @media(min-width:540px) and (max-height:360px){
+      :root{--landscape-player-width:clamp(324px,53vw,440px)}
+      body:has(#player-footer:not([hidden])) :is(.reader-header,#reader-view){margin:0;margin-inline-end:var(--landscape-player-width)}
+      body:has(#player-footer:not([hidden])) .reader-header{max-height:100dvh}
+      body:has(#player-footer:not([hidden])) #content{padding-block:8px max(2rem,20dvh,calc(var(--voice-loading-height,0px) + 1rem))}
+      body:has(#player-footer:not([hidden])) #page-indicator{display:none}
+      .player{inset:0 0 0 auto;width:var(--landscape-player-width);max-height:none;border-top:0;border-inline-start:1px solid var(--border)}
+      .player>.shell{height:100%;max-height:none}
+      .chapter-timeline{flex:1 1 auto;gap:0}
+      .chapter-track-wrap{display:flex;align-items:center}
+      #playback-wait{font-size:clamp(14px,.8rem,18px);line-height:1.25}
+      .chapter-timeline-summary{display:grid;grid-template:'position details' 'eta details' 'queue queue' / minmax(0,1fr) auto;align-items:center;font-size:clamp(14px,.8rem,18px);padding-block:2px}
+      .chapter-timeline-summary #chapter-eta{text-align:start}
+      .chapter-details-toggle{display:flex;flex-direction:column-reverse;align-items:flex-end}
+      #chapter-tts-compact:not([hidden]){display:block}
+      .chapter-hover{left:8px;bottom:calc(max(8px,env(safe-area-inset-bottom)) + var(--voice-loading-height,0px));max-width:calc(100vw - var(--landscape-player-width) - 16px)}
+      .chapter-seek-preview{inset:auto calc(var(--landscape-player-width) + 8px) calc(max(8px,env(safe-area-inset-bottom)) + var(--voice-loading-height,0px)) 8px;width:auto;transform:none;font-size:clamp(14px,.85rem,18px);line-height:1.35;padding:6px 10px}
+      .chapter-seek-preview #chapter-preview-state{white-space:normal}
+      #playback-recovery{position:fixed;inset:auto calc(var(--landscape-player-width) + 8px) max(8px,env(safe-area-inset-bottom)) 8px;z-index:1;max-height:calc(100dvh - var(--reading-header-height,56px) - 16px);margin:0;overflow-y:auto;overscroll-behavior-y:contain;background:var(--elevated);border:1px solid var(--border);border-radius:.5rem;padding:8px 10px;line-height:1.3}
+      #playback-recovery p{margin:0;font-size:clamp(14px,.85rem,18px)}
+      #playback-recovery button{min-width:44px;max-width:100%;margin:6px 0 0;padding:4px 8px;font-size:clamp(14px,.85rem,18px)}
+      body:has(#playback-recovery:not([hidden])) #reader-view > #status{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+      .transport .settings-panel,.playback-speed-menu{inset:auto calc(var(--landscape-player-width) + 8px) 8px auto;max-height:calc(100dvh - 16px)}
+      .transport .settings-panel{width:min(22rem,calc(100vw - var(--landscape-player-width) - 16px))}
+      .voice-loading{inset:auto var(--landscape-player-width) env(safe-area-inset-bottom) 0;font-size:clamp(14px,.75rem,18px)}
+    }
+    @media(min-width:540px) and (max-height:260px){
+      body:has(#player-footer:not([hidden]) #playback-wait:not(:empty)){--landscape-wait-height:34px}
+      #playback-wait:not(:empty){position:fixed;inset:var(--reading-header-height,56px) var(--landscape-player-width) auto 0;height:var(--landscape-wait-height);z-index:1;display:flex;align-items:center;padding-inline:12px;background:var(--elevated);border-bottom:1px solid var(--border)}
+      .chapter-details[open] #chapter-details-body{position:fixed;inset:calc(var(--reading-header-height,56px) + var(--landscape-wait-height,0px)) var(--landscape-player-width) var(--voice-loading-height,0px) 0;overflow-y:auto;overscroll-behavior-y:contain;background:var(--surface);padding:8px 12px;font-size:.85rem}
+      body:has(#player-footer:not([hidden]) .chapter-details[open]) #reader-view{visibility:hidden}
+    }
+  </style>
+</head>
+<body>
+  <header class="reader-header"><div class="shell header-row">
+    <h1 id="app-title">Narrator</h1>
+    <button id="show-library" type="button" aria-label="Back to library" title="Back to library" hidden><span class="header-icon back-icon" aria-hidden="true"></span></button>
+    <select id="chapter" aria-label="Chapter" disabled hidden></select>
+    <button id="show-search" type="button" aria-label="Search in book" aria-controls="book-search" aria-expanded="false" title="Search in book" hidden><span class="header-icon search-icon" aria-hidden="true"></span></button>
+    <details id="reader-options" class="header-settings"><summary title="Settings" aria-label="Settings"><span class="header-icon" aria-hidden="true">⚙︎</span><span class="header-action-text">Settings</span><span id="sleep-indicator" class="muted" aria-hidden="true"></span></summary><div class="settings-panel">
+    <button id="stop" type="button" disabled hidden>Stop playback</button>
+    <button id="open-epub" type="button" hidden>Open EPUB</button>
+    <input id="file" aria-label="Open EPUB" type="file" accept=".epub,application/epub+zip" hidden>
+    <label>Voice <select id="voice"><option value="sky">Sky v3</option><option value="paradee">Paradee 8M v1.3</option><option value="phonon">Phonon</option><option value="leokani">Leokani (experimental)</option></select></label>
+    <label title="Experimental word highlighting; timing depends on the selected voice.">Word highlights <input id="word-mode" type="checkbox"></label>
+    <div>
+      <label id="sleep-preset">Sleep timer <select id="sleep">
+        <option value="off">Off</option><option value="5">5 min</option><option value="10">10 min</option>
+        <option value="15">15 min</option><option value="30">30 min</option><option value="45">45 min</option>
+        <option value="60">60 min</option><option value="chapter">Chapter</option>
+      </select></label>
+      <div id="sleep-active" class="sleep-active" hidden>
+        <div><div class="muted">Sleep timer</div><span id="sleep-countdown" role="timer" aria-label="Sleep timer remaining"></span></div>
+        <button id="cancel-sleep" type="button" aria-label="Cancel sleep timer">Cancel</button>
+      </div>
+    </div>
+    <label>Theme <select id="theme"><option value="dark">Dark</option><option value="light">Light</option><option value="sepia">Sepia</option></select></label>
+    <div class="settings-row"><span>Text size</span><button id="smaller" aria-label="Decrease text size">A−</button><button id="larger" aria-label="Increase text size">A+</button></div>
+    <label id="generation-rate-row" hidden>TTS speed <select id="generation-rate"><option value="90">0.9×</option><option value="100">1×</option><option value="105">1.05×</option><option value="110">1.1×</option><option value="125">1.25×</option><option value="150">1.5×</option></select></label>
+    <fieldset id="playback-speed-settings"><legend>Playback speed</legend><div class="playback-speed-presets"></div></fieldset>
+    <div class="settings-row"><label>Volume <input id="volume" type="range" min="0" max="100" step="5" value="100"></label><output id="volume-value" for="volume">100%</output><button id="mute" type="button">Mute</button></div>
+    <label class="follow-setting">Follow current sentence <input id="auto-scroll" type="checkbox" checked></label>
+    <fieldset id="follow-position-row">
+      <legend>Auto-scroll position</legend>
+      <div class="follow-choices">
+        <label class="follow-choice"><input type="radio" name="follow-position" value="top"><span>Top</span></label>
+        <label class="follow-choice"><input type="radio" name="follow-position" value="center" checked><span>Center</span></label>
+      </div>
+    </fieldset>
+    <label>Continue when tab hidden <input id="background-playback" type="checkbox"></label>
+    <p id="word-note" class="muted" hidden>Speaks one sentence at a time; pacing may change. Requires the optional local alignment model.</p>
+    <p id="leokani-note" class="muted" hidden>Leokani is experimental and requires separately staged voice files. Word highlights use unvalidated model timing estimates.</p>
+    <p id="sky-note" class="muted" hidden>Sky v3 is the original reader voice. Word highlights require the optional alignment model.</p>
+    <section id="settings-chapters" aria-labelledby="settings-chapters-title" hidden>
+      <h3 id="settings-chapters-title">Chapters</h3>
+      <div class="settings-chapter-pages" hidden>
+        <span id="settings-chapter-range" role="status"></span>
+        <button id="settings-chapter-previous" type="button" aria-label="Previous chapter page">Previous</button>
+        <button id="settings-chapter-next" type="button" aria-label="Next chapter page">Next</button>
+      </div>
+      <ul id="settings-chapter-list" role="list"></ul>
+    </section>
+    </div></details>
+  </div>
+    <section id="book-search" class="shell search-panel" aria-label="Search in book" hidden>
+      <div class="search-controls">
+        <input id="search" type="search" aria-label="Search in book" placeholder="Search in book…" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" disabled>
+        <button id="clear-search" type="button" aria-label="Clear search" hidden>Clear</button>
+        <button id="close-search" type="button" aria-label="Close search">Close</button>
+      </div>
+      <div class="search-body">
+        <div id="search-status" class="search-status" role="status"></div>
+        <nav id="search-pages" class="search-pages" aria-label="Search result pages" hidden><button id="search-previous" type="button">Previous</button><button id="search-next" type="button">Next</button></nav>
+        <div id="results" class="results"></div>
+      </div>
+    </section>
+  </header>
+  <div id="reader-view" class="shell" hidden><main id="content" tabindex="-1"></main></div>
+  <div class="shell library-view" id="library-view">
+    <p id="status" class="muted" role="status"></p>
+    <div id="book-feedback">
+      <p id="opening-book" class="muted" role="status" hidden>Opening book…</p>
+      <section id="import-recovery" aria-labelledby="import-error-title" hidden>
+        <div role="alert"><strong id="import-error-title">Could not open EPUB</strong><p id="import-error" class="muted"></p></div>
+        <div class="import-actions"><button id="retry-import" type="button">Try again</button><button id="dismiss-import" type="button">Dismiss</button></div>
+      </section>
+    </div>
+    <section id="continue-reading" class="continue-reading" aria-labelledby="continue-heading" hidden>
+      <h2 id="continue-heading">Continue reading</h2>
+      <div class="continue-book">
+        <span class="book-cover" aria-hidden="true" hidden></span>
+        <div>
+          <h3 id="continue-title"></h3>
+          <p id="continue-author"></p>
+          <p id="continue-position"></p>
+          <progress id="continue-progress" max="100" aria-hidden="true"></progress>
+          <p>Last read <time id="continue-last-read"></time></p>
+        </div>
+      </div>
+      <div class="continue-actions">
+        <button id="continue-audio" type="button">Resume audio</button>
+        <button id="continue-open" type="button">Open book</button>
+      </div>
+    </section>
+    <button id="drop-book" type="button">Open or drop an EPUB</button>
+    <h2 id="library-heading" tabindex="-1">Your Library</h2>
+    <p id="library-empty" class="muted" hidden>No books yet.</p>
+    <ul id="library" class="book-grid" role="list" aria-labelledby="library-heading"></ul>
+    <template id="book-card-template"><li class="book-card"><a class="book-open"><span class="book-cover" aria-hidden="true"><span class="book-cover-fallback"></span><span class="book-progress" hidden><span class="book-progress-value"></span></span></span><span class="book-title"></span><span class="book-author"></span><span class="book-progress-label"></span></a><button class="book-remove" type="button">×</button></li></template>
+  </div>
+  <div id="page-indicator" class="page-indicator" role="group" hidden><span aria-hidden="true"></span></div>
+  <div class="voice-loading muted" id="voice-loading" hidden><progress max="100" aria-label="Voice loading" aria-describedby="voice-loading-label"></progress><span id="voice-loading-label"></span></div>
+  <span id="chapter-hover" class="chapter-hover" aria-hidden="true" hidden></span>
+  <div id="chapter-seek-preview" class="chapter-seek-preview" aria-hidden="true" hidden>
+    <span id="chapter-preview-position"></span> · <span id="chapter-preview-state"></span>
+    <span id="chapter-preview-eta" class="muted"></span>
+  </div>
+  <footer id="player-footer" class="player" hidden><div class="shell"><section id="chapter-timeline" class="chapter-timeline" aria-label="Chapter progress" hidden>
+    <div id="chapter-activity" hidden></div>
+    <div class="chapter-track-wrap">
+      <input id="chapter-track" type="range" min="1" max="1" value="1" step="1" aria-label="Chapter progress" aria-describedby="chapter-eta">
+      <span id="chapter-marker" class="chapter-marker" aria-hidden="true"></span>
+      <span id="chapter-seek-marker" class="chapter-seek-marker" aria-hidden="true" hidden></span>
+    </div>
+    <div id="playback-wait" role="status"></div>
+    <details class="chapter-details">
+      <summary class="chapter-timeline-summary" aria-label="Chapter details" aria-controls="chapter-details-body">
+        <span id="chapter-eta" class="muted" hidden></span><span id="chapter-position"></span>
+        <span id="chapter-queue" class="muted"></span>
+        <span class="chapter-details-toggle"><span id="chapter-tts-compact" class="muted" aria-hidden="true" hidden></span><span class="chapter-details-caption">Details</span></span>
+      </summary>
+      <div id="chapter-details-body" tabindex="0" role="region" aria-label="Chapter statistics and timeline key">
+        <button id="retry-preparation" type="button" hidden>Retry preparation</button>
+        <div id="chapter-stats" class="chapter-details-grid muted" role="group" aria-label="Chapter statistics">
+          <span id="chapter-remaining"></span><span id="chapter-passed"></span><span id="book-position"></span>
+          <span id="chapter-time"></span><span id="chapter-tts"></span><span id="chapter-aligned" hidden></span>
+        </div>
+        <div class="chapter-details-grid muted">
+          <span id="chapter-generated"></span><span id="chapter-retained"></span>
+          <span id="chapter-saved" hidden></span>
+          <span id="chapter-prepared-earlier" hidden></span><span id="page-position" hidden></span>
+          <span id="narration-remaining"></span><span id="reading-pace"></span><span id="estimated-finish" hidden></span>
+        </div>
+        <p class="muted">Time estimates use measured audio and approximate the rest from the text. Preparation waits are excluded.</p>
+        <div class="timeline-key" aria-label="Timeline key">
+          <span><i style="background:var(--timeline-passed)" aria-hidden="true"></i>Passed</span>
+          <span><i style="background:var(--timeline-current)" aria-hidden="true"></i>Current</span>
+          <span><i style="background:var(--timeline-aligned)" aria-hidden="true"></i>ASR Ready</span>
+          <span><i style="background:var(--timeline-retained)" aria-hidden="true"></i>TTS Ready</span>
+          <span><i style="background:var(--timeline-queued)" aria-hidden="true"></i>Queued</span>
+          <span><i style="background:var(--timeline-partly-sent)" aria-hidden="true"></i>Partly sent</span>
+          <span><i style="background:var(--timeline-preparing)" aria-hidden="true"></i>Preparing</span>
+          <span><i style="background:var(--timeline-waiting)" aria-hidden="true"></i>Waiting</span>
+          <span><i style="background:var(--timeline-unavailable)" aria-hidden="true"></i>Could not prepare</span>
+          <span><i style="background:var(--timeline-prepared-earlier)" aria-hidden="true"></i>Prepared earlier</span>
+          <span><i style="background:var(--timeline-pending)" aria-hidden="true"></i>Not prepared</span>
+        </div>
+      </div>
+    </details>
+  </section><div id="playback-recovery" hidden></div>
+  <div class="transport" role="group" aria-label="Playback controls">
+    <button id="playback-rate" type="button" aria-label="Playback speed, 1×" aria-expanded="false" aria-controls="playback-speed-menu" popovertarget="playback-speed-menu" title="Playback speed">1×</button>
+    <div id="playback-speed-menu" class="playback-speed-menu" popover role="group" aria-label="Playback speeds">
+      <button type="button" value="2">2×</button>
+      <button type="button" value="1.5">1.5×</button>
+      <button type="button" value="1.25">1.25×</button>
+      <button type="button" value="1">1×</button>
+      <button type="button" value="0.75">0.75×</button>
+      <button type="button" value="0.5">0.5×</button>
+    </div>
+    <button id="previous-chapter" disabled aria-label="Previous chapter">|◀</button>
+    <button id="skip-back" disabled aria-label="Skip back approximately 15 seconds">−15</button>
+    <button id="play" title="Play" aria-label="Play" disabled><span>Play</span></button>
+    <button id="skip-forward" disabled aria-label="Skip forward approximately 15 seconds">+15</button>
+    <button id="next-chapter" disabled aria-label="Next chapter">▶|</button>
+  </div>
+  </div></footer>
+  <script type="module" src="./reader.js"></script>
+</body>
+</html>

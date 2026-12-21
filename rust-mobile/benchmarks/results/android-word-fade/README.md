@@ -1,0 +1,9 @@
+# Android word highlight timing
+
+Android now chooses the fade duration from the current word's remaining presented frames and playback speed. The fade is capped at 120 ms and at half the estimated time left in the word. If the resulting fade is shorter than one 30 fps animation interval, the active mark appears at full opacity immediately. The existing deadline still governs remounted rows and the outgoing mark. [Implementation](../../../apps/android/src/highlight_transition.rs)
+
+In the saved four-sentence Leokani synthetic passage, 24 of 42 model word intervals would last less than 120 ms at 2×. For example, the first sentence's `at` occupies 1,200 source frames at 24 kHz, or 25 ms at 2×. The new rule skips that fade even if the UI observes the word at its very first frame. These are model-derived intervals and a calculation from the playback rate. They do not measure acoustic boundaries or the time a display frame appeared. [Model interval data](../primed-listening/separate/result.json)
+
+The signed standard APK played the existing 16-sentence Leokani fixture on a disposable silent Android 15 emulator with ARM translation. Chapter position advanced from sentence 3 to 5 after changing from 1× to 2×, remained at 5 through a two-second pause, and advanced to 8 after resume. The screenshots show the marks on `breeze` after the rate change and `sail` after resume. The crash buffer was empty. ADB listed zero attached physical devices. [UI test](test-result.txt) · [2× screenshot](rate-after.png) · [Resume screenshot](rate-resumed.png)
+
+Ten host tests passed, including the fade budget at different playback speeds, unmapped gaps and remount deadlines. The ARM64 build, no-default-features check, signature, and staged asset verification passed. [Host tests](highlight-tests.log) · [APK checksum](apk.sha256) · [Emulator runner](../emulator-highlight-live-rate/run.py)

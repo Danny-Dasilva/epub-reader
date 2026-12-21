@@ -1,0 +1,5 @@
+# Sample EPUB live queue
+
+The normal Android APK (`2ceb6e87a8a92f6a34864d875a48308450c385e27b0e18aa119935aabf26add3`) opened the same repository sample EPUB used in the [original-web visual comparison](../reader-same-fixture-visual/README.md), with local Leokani and eSpeak assets, on a silent Android 15 x86-64 emulator with ARM translation. During playback, the slider accessibility description reported **8 queued, 0 sent ahead, 9/12 prepared and retained, 2 to prepare, and sentence 10 preparing**. See the [test output](test-result.txt) and [capture](playing.png). These are sampled, overlapping states rather than additive totals. The crash buffer was empty.
+
+The first [attempt](launch-attempt/run.log) failed to start the app due to an incorrect activity name in the harness; the retry used the correct activity. This test does not independently verify queue contents, audible playback, transitions, word timing, touch, TalkBack speech or Moto performance. The [runner](run.py) uses a disposable AVD and private ADB server; its UI Automator JAR is built with `benchmarks/android-timeline-description/build.sh`.

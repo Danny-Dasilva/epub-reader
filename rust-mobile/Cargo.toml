@@ -1,0 +1,4 @@
+[workspace]
+resolver = "2"
+members = ["crates/reader-audio", "crates/reader-epub", "crates/reader-tts", "crates/reader-align", "crates/reader-library", "crates/reader-search", "crates/reader-web"]
+

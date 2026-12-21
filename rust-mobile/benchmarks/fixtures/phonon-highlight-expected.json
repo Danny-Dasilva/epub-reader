@@ -1,0 +1,8 @@
+{
+  "fixture_sha256": "a66dce62a7445b084e1a7cf825e8f596b84a838addc2e80f0ace156179f6c6eb",
+  "sentences": [
+    {"chapter": 0, "sentence": 0, "source_ranges": [[0, 3], [4, 10], [11, 21], [22, 28]]},
+    {"chapter": 1, "sentence": 0, "source_ranges": [[0, 3], [4, 14], [15, 21], [22, 30]]},
+    {"chapter": 2, "sentence": 0, "source_ranges": [[0, 3], [4, 14], [15, 21], [22, 30]]}
+  ]
+}

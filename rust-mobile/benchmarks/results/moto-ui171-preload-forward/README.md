@@ -1,0 +1,9 @@
+# Experimental forward preload replan
+
+On 2026-11-11, diagnostic APK SHA-256 `5c50a05e7075a3731f9e381f6b30c0d3a5ba12346b22f13a0bd99fa2685b9c0e` was installed on the Moto G 5G 2025 without clearing data. The Android build, ZIP and signature checks, and 16 KiB ELF-alignment checks passed; the phone uses 4 KiB pages. Eight cache and ten scheduler host tests passed, including book/voice/chapter isolation and an older in-flight item completing after a forward replan.
+
+The synthetic 122-index chapter first reached 12 retained, 109 waiting and cache full (`before.png`). After using next-sentence navigation while stopped, `forward-corrected.png` shows sentence 17, with the retained region moved forward and 94 waiting. Playback diagnostic events show hits starting at zero-based sentence 16 and continuing through subsequent sentences (`cache-events.jsonl`). `forward.png` is the initial inconclusive attempt, which tapped the next-chapter control rather than the next-sentence control. These are point-in-time observations on one fixture and one phone, not proof of audible continuity or timing accuracy.
+
+On a replan, the experimental worker removes entries before the selected sentence only for the same book allocation, voice and chapter, then schedules from that position. Its next iteration also removes an older inference result that finished behind a forward replan. Backward navigation can require regenerating discarded audio; transient races, memory trim, other chapters, lifecycle and concurrent installation need broader validation. The bounded preloader remains opt-in and does not provide a persistent full-chapter cache.
+
+After testing, Auto voice, dark theme, 1.25× playback and 1.00× generation were verified, and the normal UI164 APK (SHA-256 `7eeb670dec534bb9ae45af674b1ae3993dc5b7dc63de505f6bf2444f46ce773c`) was reinstalled without clearing data.

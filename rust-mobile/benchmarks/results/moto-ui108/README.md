@@ -1,0 +1,7 @@
+# Moto queue indicator smoke — 2026-11-11
+
+The benchmark-feature debug APK from the isolated `android-ui108` snapshot was built offline, its assets verified, and installed as an update without clearing app data. `phonon.json` records one synthetic fixture run: complete; synthesis to first output-write 2849.71 ms; pre-drain underrun delta 2. A repeat is in `phonon-repeat.json`. These observations do not establish uninterrupted playback or audio quality.
+
+After dismissing an Android compatibility dialog with OK, manual synthetic chapter playback produced `visible-1.png` and `visible-4.png`, showing the preparation indicator and zero sentences queued for output at those sample times. These screenshots establish that the indicator renders and changes alongside chapter progress; they do not validate a nonzero queue count, every pipeline event, cancellation, or acoustic timing. The source was subsequently changed to say “preparing audio” instead of “preparing next sentence”; the installed APK and screenshots predate that wording correction.
+
+`playback-0.png` records the device's debug-app warning that native libraries are not 16 KB-page compatible: libespeak-ng.so and libnarrator_android.so report unaligned LOAD segments, and the two ONNX Runtime libraries report an unknown error. The warning was dismissed for the session, not disabled. Treat compatibility as unresolved until the binaries and packaging have been independently checked and rebuilt for 16 KB pages.

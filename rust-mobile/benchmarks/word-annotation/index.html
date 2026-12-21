@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Word boundary annotation</title>
+<style>
+  body { font: 16px system-ui, sans-serif; max-width: 60rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.45; color: #1b2430; }
+  label { display: block; margin: .8rem 0; } button, input, textarea { font: inherit; }
+  textarea { width: 100%; box-sizing: border-box; } audio { display: block; width: 100%; }
+  canvas { width: 100%; height: 150px; touch-action: manipulation; border: 1px solid #777; background: #f7fafc; }
+  button { padding: .45rem .8rem; margin: .25rem; } input[type=number] { width: 10rem; }
+  .error { color: #a01818; } [hidden] { display: none !important; }
+</style>
+<h1>Word boundary annotation</h1>
+<p>Mark each word on the exact audio to be evaluated. Files stay in this browser. The annotation is independent only if you do not inspect predicted boundaries while marking.</p>
+<section id="setup">
+  <label>Audio file <input id="file" type="file" accept="audio/*"></label>
+  <label>Spoken words, one per line <textarea id="words" rows="8" placeholder="The&#10;lighthouse&#10;shines"></textarea></label>
+  <button id="start">Start marking</button>
+</section>
+<section id="marking" hidden>
+  <audio id="audio" controls></audio>
+  <p>Click the waveform to place the cursor, then mark a start or end. Zoom for more precision; the frame field can be adjusted directly. Listening in real time has output latency, so refine marks against the waveform.</p>
+  <canvas id="wave" width="1200" height="150" tabindex="0" aria-label="Audio waveform; click to seek"></canvas>
+  <div><button id="zoom-in">Zoom in</button><button id="zoom-out">Zoom out</button><button id="center">Center on cursor</button></div>
+  <label>Cursor frame <input id="frame" type="number" min="0" step="1"></label>
+  <p id="position"></p>
+  <h2 id="word"></h2>
+  <p id="bounds"></p>
+  <button id="mark-start">Mark start</button><button id="mark-end">Mark end</button>
+  <button id="previous">Previous word</button><button id="next">Next word</button>
+  <button id="export">Download annotation</button><button id="reset">Start over</button>
+</section>
+<p id="error" class="error" role="alert"></p>
+<script type="module" src="./annotate.js"></script>
+</html>

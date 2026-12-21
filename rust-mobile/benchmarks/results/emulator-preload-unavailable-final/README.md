@@ -1,0 +1,7 @@
+# Unavailable preparation on the chapter timeline
+
+The stopped chapter preloader now publishes the locations of unsuccessful preparation attempts as well as their count. The reader paints those locations red in the track and uses the web reader's subtle error tint in the text. Retained audio, active preparation and scheduled retry take precedence; a skipped heading is not a failure. “Could not prepare” means the attempt did not yield a retained entry, not that playback is certain to fail.
+
+A disposable silent Android 15 x86_64 emulator with ARM translation and a 320 × 640 dp viewport used a synthetic book and local Leokani models. The unsupported middle sentence was [red in the text and track](prepared.png), with one not prepared and two retained. After selecting it while stopped, its [text remained tinted while the track showed the current-position marker](selected.png). A separate run scrolled the expanded panel to the [timeline key](../emulator-preload-unavailable-key/key.png), where “Could not prepare” was visible. Sampled crash buffers were empty.
+
+Twenty-nine queue/timeline tests, 16 scheduler tests and four theme/contrast tests passed. The normal Android release build, no-default-features check, offline Gradle build, APK asset verification, ZIP integrity and signature checks passed. APK SHA-256: `6ea230472a3a8f8ade40be9a4e8be8f6789a9ce15eb07b7c894b49af3dd15be9`. This is one stopped-preload failure, not validation of every failure or retry path, audible playback, screen readers or physical devices. The Moto was not used.

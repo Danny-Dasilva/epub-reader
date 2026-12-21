@@ -1,0 +1,11 @@
+[package]
+name = "reader-cache-study"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+reader-epub = { path = "../../crates/reader-epub" }
+serde_json = "1"
+flate2 = "1.1"

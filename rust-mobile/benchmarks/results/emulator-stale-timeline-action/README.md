@@ -1,0 +1,7 @@
+# Retained timeline accessibility actions
+
+A disposable silent Android 15 x86-64 emulator opened a synthetic three-chapter book. On the [previous APK](before-fix.txt), a retained Chapter progress slider from chapter one advanced chapter two from sentence 1 to 2 after chapter navigation. The callback's captured-chapter check did not help because the bridge resolved the old node identity to the new slider.
+
+The timeline slider and Details button now use the book/chapter revision already used for footer chapter controls, and opt into accessibility-focus transfer. On the [fixed APK](test-result.txt), the old slider and Details actions both returned false, slider accessibility focus followed the new chapter, and a fresh slider action advanced to sentence 2. The crash buffer was empty. The normal debug APK (`c0cbff93156bc66447daa0a6ffa9c8309af876a512c548665fc563032db6811c`) passed staged asset and v2 signature checks.
+
+The pre-fix run tested the slider, not a stale Details action. The fixed run had no voice installed, so the fresh seek encountered the expected missing-voice state; it does not validate audio playback, spoken TalkBack, all stale actions, physical touch, or the disconnected Moto. The [test](StaleTimelineTest.java) uses the legacy runner shim and [run.py](run.py) creates a private ADB server and disposable AVD. Build `/tmp/narrator-stale-timeline/StaleTimelineTest.jar` from the test and `../emulator-timeline-a11y/RepetitiveTest.java` with SDK 36 `javac` and `d8` before rerunning.

@@ -1,0 +1,7 @@
+# Interrupting long sentence preparation
+
+A diagnostic Android build (`7ea2f11aa741764c8a91a209b943acb6b5302bb60a25d226e4505abcc7e885e4`) prepared a synthetic 700-token sentence using the real local Leokani model on a silent Android 15 x86-64 emulator with ARM translation. While synthesis was in progress, the test used the chapter progress accessibility action to seek to sentence 3, which starts playback.
+
+The [trace](trace.txt) shows the interrupted sentence finishing as `Unavailable`, without a completed or retained result, and sentence 3 reaching the output queue. The seek was requested at 01:03:35.434; the voice lock was released at 01:03:49.295 and selected audio was submitted at 01:03:50.199: approximately 13.9 seconds to release the lock and 14.8 seconds to first output. The [UI Automator test](test-result.txt) passed and the crash buffer was empty. These are single-run timings on a translated emulator, not Moto performance measurements or proof of audible quality. They show a substantial responsiveness risk while an inference chunk is executing, which cannot currently be cancelled mid-inference.
+
+The [runner](run.py) requires the diagnostic APK and a JAR built from [the test source](CancelLongPreloadTest.java), plus local Android SDK and model assets. It uses a private ADB server and disposable AVD. The test checks this specific interruption and cache admission path; it does not establish behavior for every race or memory pressure scenario.

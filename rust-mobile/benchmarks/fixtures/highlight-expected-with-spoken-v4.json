@@ -1,0 +1,119 @@
+{
+  "fixture_sha256": "a66dce62a7445b084e1a7cf825e8f596b84a838addc2e80f0ace156179f6c6eb",
+  "sentences": [
+    {
+      "chapter": 0,
+      "sentence": 1,
+      "source_ranges": [
+        [
+          30,
+          33
+        ],
+        [
+          34,
+          40
+        ],
+        [
+          41,
+          51
+        ],
+        [
+          52,
+          58
+        ]
+      ],
+      "sentence_bounds": [
+        30,
+        59
+      ]
+    },
+    {
+      "chapter": 1,
+      "sentence": 0,
+      "source_ranges": [
+        [
+          0,
+          7
+        ],
+        [
+          8,
+          9
+        ]
+      ],
+      "sentence_bounds": [
+        0,
+        10
+      ]
+    },
+    {
+      "chapter": 1,
+      "sentence": 1,
+      "source_ranges": [
+        [
+          11,
+          14
+        ],
+        [
+          15,
+          25
+        ],
+        [
+          26,
+          32
+        ],
+        [
+          33,
+          41
+        ]
+      ],
+      "sentence_bounds": [
+        11,
+        42
+      ]
+    },
+    {
+      "chapter": 2,
+      "sentence": 0,
+      "source_ranges": [
+        [
+          0,
+          7
+        ],
+        [
+          8,
+          9
+        ]
+      ],
+      "sentence_bounds": [
+        0,
+        10
+      ]
+    },
+    {
+      "chapter": 2,
+      "sentence": 1,
+      "source_ranges": [
+        [
+          11,
+          14
+        ],
+        [
+          15,
+          25
+        ],
+        [
+          26,
+          32
+        ],
+        [
+          33,
+          41
+        ]
+      ],
+      "sentence_bounds": [
+        11,
+        42
+      ]
+    }
+  ]
+}

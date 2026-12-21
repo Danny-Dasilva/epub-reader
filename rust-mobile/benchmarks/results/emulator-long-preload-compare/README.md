@@ -1,0 +1,9 @@
+# Long-sentence cached versus streamed output
+
+Two disposable silent Android 15 x86-64 emulator runs used the same synthetic 700-token sentence, local Leokani model, and source positions. The cached diagnostic build retained the sentence and then sought to it; the direct diagnostic build used `diagnostic-long-force-stream` to bypass long-sentence cache lookup and synthesize it again through playback. Both features are disabled in the normal app.
+
+The [comparison](comparison.json), reproduced with `python3 compare.py` in this directory, found identical SHA-256 hashes for all 876,600 float PCM frames and for the 100 word source ranges and frame intervals. The fixture hashes also match. The [cached trace](cached/retry-trace.txt) and [direct trace](direct/retry-trace.txt) contain the individual digests, and both crash buffers were empty. These are hashes of synthesized data before output, not a recording or independent acoustic labels; they do not prove audible continuity, word accuracy, memory use or physical-device behavior.
+
+The cached and direct diagnostic APK hashes were `8456a65a3e425cc6e66bd0737878ad6aa03dc3cfa3c975596407cdd24003f5ad` and `97083d99a894905fa6ad86559bc91d6031ebbd69f22c46b39bb6ca6d7ca58e55`. The direct build differs by the diagnostic cache bypass. An [initial attempted direct run](initial-direct-cache-hit.txt) instead used an in-flight preloader result, so it was not used for the comparison. The verified normal APK was restored (`ff5c405967edf5eceb3dece6e06f0a65f6ca757313e80e390af77e985683da38`), and the temporary comparison APKs were removed to save space.
+
+[run.py](run.py) uses a private ADB server and disposable AVD. Reproduction requires rebuilding the two diagnostic APKs and the JAR from [LongDirectTest.java](LongDirectTest.java), plus the existing long-preload test JAR, staged SDK and models. The Moto was disconnected.

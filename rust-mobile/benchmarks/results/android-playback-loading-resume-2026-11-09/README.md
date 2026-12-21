@@ -1,0 +1,18 @@
+# Pause and resume during voice loading
+
+A private diagnostic Android APK inserted a **forced 30-second pre-PCM hold** before voice-model loading, and added log statements immediately after the normal reader's manual transport-status transition and the watcher's first confirmed-frame transition. No instrumentation was added to production source. On a fresh API 35 x86-64 emulator using ARM64 translation, disabled audio and a synthetic book, the [markers](markers.txt) show:
+
+1. The hold began at 13:02:03.780.
+2. Pause at 13:02:03.868 produced `Paused.`.
+3. Resume at 13:02:04.411 produced `Loading voice…` while the hold was active. The [screenshot](resumed.png) shows this label.
+4. The hold ended at 13:02:33.792. At 13:02:38.475 the watcher confirmed frame 544 and a segment and changed the label to `Playing.`
+
+A sentence-level highlighting warning subsequently appeared in the [after screenshot](after.png). This is one artificially scheduled interleaving, not proof of real-world audio quality, acoustic word-boundary accuracy, physical-device performance or Bluetooth behavior. The 30-second wait must not be interpreted as measured voice-load time.
+
+The diagnostic APK SHA-256 was `3ac5d84092407629ec84781dccccf45be864ff5da4126de71a16d593b8b8695d`; it must not be shipped. The installed APK matched its local copy. The aligned voice model SHA-256 was `de0646aade03b80a60d0d78a8d948ba03f0d975b17e8fe73331a955fe3d9fdec`; all 386 staged eSpeak and Leokani files matched the [host](host-model-sorted.sha256) and [guest](guest-model-sorted.sha256) manifests. The synthetic book and library fixture hashes are in [hashes.txt](hashes.txt). The initial attempts correctly reported no complete model: eSpeak was missing and the external test model was inaccessible. The successful attempt used app-private copies of both models.
+
+The normal-feature APK built before the diagnostic has SHA-256 `6fa4bed6d09ca32ca789198a6a34b7b0b27d9918ae947cae2fd02ebe6d67be3f`. Its packaged normal Rust library SHA-256 was `0a3a49807a8eafaf81c5d75550ca0d46fa13104736dc5ebd16fe5d0171126117`; the repository asset verifier passed. The selected 137 source files in the [before](normal-source-before.sha256) and [after](normal-source-after.sha256) manifests matched; this is not a full dependency or toolchain provenance record. These normal and diagnostic APKs were separately staged under `/tmp/narrator-speech64`, which may not persist.
+
+The [audio](audio-instrumentation.patch) and [UI](ui-instrumentation.patch) patches were applied only to a private source copy. The [emulator runner](run-emulator.py) and [control script](control.py) record the test procedure; they use temporary paths and the runner alone does not stage the complete voice or automatically open the fixture. The [full log](probe-log.txt) and [instrumentation hashes](probe-hashes.txt) are retained. The test used its own AVD, ADB server and display and passed real 1.5 GiB preboot and 1 GiB postboot space reservations. Its emulator, ADB server, display and AVD data were stopped and removed after the test.
+
+After the probe, the shared Android Cargo target's release package was explicitly cleaned and rebuilt from production source with `cargo +1.97.1 clean --offline --locked -p narrator-android --release --target aarch64-linux-android` followed by the offline locked release build. The restored library contained none of `speech64_probe`, `forced_pre_pcm_hold`, or `duration_ms=30000`. After NDK `llvm-strip --strip-unneeded`, its SHA-256 was `0a3a49807a8eafaf81c5d75550ca0d46fa13104736dc5ebd16fe5d0171126117` and its bytes exactly matched the previously staged normal JNI library; the staged normal APK hash remained unchanged.

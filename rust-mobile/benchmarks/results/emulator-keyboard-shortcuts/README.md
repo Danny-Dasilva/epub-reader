@@ -1,0 +1,5 @@
+# Hardware shortcut check
+
+The Android candidate (APK SHA-256 `3be9889c69f398f0df44fe75e642da63769235536f1dd4341408eac254ce6984`) was installed on a disposable software Android 35 emulator with a synthetic EPUB. Down advanced the reader from [sentence 1](initial.png) to [sentence 2](down.png), and T [changed the theme](theme.png). Unit tests cover mapping, speed boundaries and disabled contexts; the Android release check and build passed.
+
+The emulator suffered repeated system-process and System UI timeouts during boot and interaction, shown in the screenshots and [events](anr.log). It also recorded a reader input-dispatch timeout on the search tap (the UP event waited 5,012 ms). The attempted search-input guard check was interrupted by a system dialog and is inconclusive. Heavy system load makes the cause of the reader timeout uncertain; this is a second reader timeout observed in an indexed candidate, not proof that the index caused either timeout. Other shortcuts, physical keyboard behavior, playback, and accessibility were not tested. This is not a controlled performance test. The candidate was not installed on the Moto.

@@ -1,0 +1,9 @@
+# Indexed spoken-sentence estimates: partial emulator check
+
+The Android reader builds a per-book speech index on the background load/import path, then uses constant-time chapter/book estimate lookups during redraws and the playback clock poll. It replaces scanning later chapters per lookup; this is a complexity improvement, not a measured frame-time claim. The index is installed together with its book and cleared when leaving the reader.
+
+Five focused host tests pass, including comparing index results, the uncached calculation, and actual `SpeechCursor` traversal for duplicate headings, supplementary chapters and multiple start positions. Normal Android release check/build and the benchmark-feature debug check pass.
+
+A software Android 35 emulator opened the staged synthetic book and displayed the expected [chapter-one estimates](first.png) (15 seconds chapter, 25 seconds book), then [chapter two](second.png) (10 seconds each). Android recorded an input-dispatch ANR on the chapter-two tap: the UP event waited 5,050 ms. Several unrelated Android system processes also timed out while the emulator was under heavy load; this does not establish the cause of the reader ANR. The app later reached the [library](anr-library.png) with its saved chapter, but the dialog persisted and reopening was not reliably verified. The synthetic EPUB was staged in an empty private app library, so import was not checked. See [ANR events](anr-events.log).
+
+Candidate APK SHA-256 `44a273ffe14439d5ed5ca20a2fbe823402b4147c3f45c25fc3cfeff7c572d2cb` was not installed on the Moto. Further validation should compare the current and prior builds under a responsive emulator or physical device, investigate the input timeout, and exercise book switching/reopening, live playback and frame time. Full parity remains unverified.

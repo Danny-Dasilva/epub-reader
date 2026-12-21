@@ -1,0 +1,7 @@
+# Saved library preview
+
+On 2026-11-11, the default Android app built and packaged using the existing Cargo target and offline Gradle cache. APK SHA-256 `06d3fb3704742b70abd7479738320c4a4ebe2cda1569f3015d2efbef71587721` passed ZIP and signature checks and matched the APK installed on the inactive, dozing Moto without clearing data. The app was not launched or exercised on the device.
+
+A small optional preview in the existing library index records chapter title and sentence-based book percentage along with the exact saved progress identity. Progress and preview are saved and rolled back together; reading an older index works, and missing or mismatched previews are not shown. Both foreground and background playback progress saves generate previews. The Continue Reading card shows the preview and relative time without reparsing the EPUB on library startup. Existing entries do not gain a preview until a new progress save. The web cover remains absent.
+
+Eighteen reader-library unit and integration tests passed, including old-index loading, restart persistence and a simulated index-write failure; the browser-backup end-to-end test remained ignored because its external fixture was not provided. Three host recent-book and relative-time tests passed. Device checks are still needed for normal and background saves, old libraries, stale async results, deleted books, card appearance and the Resume/Open actions. The percentage is sentence-based and does not independently prove the position or acoustic playback.

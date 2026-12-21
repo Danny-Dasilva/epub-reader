@@ -1,0 +1,7 @@
+# Retained chapter accessibility action
+
+A disposable silent Android 15 x86-64 emulator used a synthetic three-chapter book. On the [previous APK](before-fix.txt), a retained Next chapter accessibility node advanced from chapter one to two and then advanced again when the stale node was activated. The callback's captured-book/chapter guard alone did not prevent it: the Android bridge resolved the retained node identity to the replacement button.
+
+The reader now changes the chapter buttons' element identities whenever the displayed book or chapter changes. Each button opts into the existing unique-author accessibility-focus handoff. On the [fixed APK](test-result.txt), accessibility focus followed Next from chapter one to chapter two; the retained old action returned false and did not advance; a fresh Next action reached chapter three. The crash buffer was empty. The standard debug APK SHA-256 is `ea392b95755f9e7755c66b6e7e85964450f05daf23a3f9c5534b8be6d5162f88`; staged assets and v2 signature checks passed.
+
+This checks one stale Next action and focus transition on an emulator, not all chapter/book replacements, spoken TalkBack, physical touch, audio, or the disconnected Moto. The [test](StaleChapterTest.java) uses the existing legacy-runner annotation shim; [run.py](run.py) creates a private ADB server and disposable AVD and expects `/tmp/narrator-stale-chapter/StaleChapterTest.jar` built with SDK 36 `javac` and `d8`.

@@ -1,0 +1,7 @@
+# Experimental completion when all remaining speech is cached
+
+The opt-in cached-start producer now closes its output queue after sending the entire remaining narration from verified cache entries, rather than acquiring a voice engine that it will not use. The check uses the same speech cursor as normal playback and only short-circuits when at least one cached entry was sent and no narrated sentence remains. The normal build keeps the feature disabled.
+
+A private silent Android 35 x86_64 emulator with ARM translation used the synthetic [two-chapter book](book.json), local Sky/eSpeak and CTC assets. Its final sentence was prepared, then an inference in the first chapter was started and cancelled by returning to the final chapter. The [trace](events.log) shows the final cached sentence queued, `all_remaining_queued`, and first output while the earlier inference was still in progress. Five seconds after output, the reader showed [playback finished](after-output.png); the earlier synthesis ended incomplete later in the trace. This is a single silent-emulator ordering, not an audible, physical-device, lifecycle or all-races validation.
+
+The normal APK was restored and passed asset, ZIP and signature checks. Its SHA-256 was `bdd6b5fa0ac11ccda9b2459fda5edfd2ec781e3e9670cfd369559fd0ed331339`. The opt-in diagnostic APK SHA-256 was `4a65d713b48d4bf79799f3c9d7b439679348d0060829c6b6b32585f069c1e678`. Neither was installed on the Moto for this check.

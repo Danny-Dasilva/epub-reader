@@ -1,0 +1,7 @@
+# Ordered media-navigation bursts on Moto
+
+On 2026-11-11, an instrumented APK played a synthetic 122-sentence EPUB on a Moto G 5G 2025. From paused sentence 4, three rapid media Next actions selected sentence 7 and the session remained paused. An immediately dispatched Next, Previous, fast-forward burst then selected sentence 11 and started playback, matching the ordered net four-sentence move. With background playback enabled, three rapid Previous actions while hidden selected sentence 10 from paused sentence 13 and left the session paused. The synthetic fixture was closed and background playback restored to Off.
+
+Requests from one playback epoch are collected for 150 ms and resolved in order before a single new playback job is started. The resolver tests cover order, chapter boundaries, skip clamping and stopping at an end-of-chapter sleep boundary; epoch tests reject stale jobs. This reduces losses in short bursts, but a request arriving after the collection window during replacement of the original job can still be discarded. The 16-request channel is bounded. These tests do not establish behavior across all timing races, more than one device, screen-off/process recreation, or audible seek continuity.
+
+The normal APK (SHA-256 `ac67a17ff00615446f03598f4fd8eb1d97535c69de6ce4e0e7e2f0fce08fc6c7`) passed ZIP, signature and 16 KiB ELF alignment checks, was installed without clearing app data, and launched. Burst navigation was tested on the instrumented build rather than independently on this APK.

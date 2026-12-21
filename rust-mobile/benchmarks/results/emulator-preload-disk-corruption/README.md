@@ -1,0 +1,7 @@
+# Experimental preload cache corruption recovery
+
+A disposable, silent Android 15 x86_64 emulator with ARM translation ran the experimental disk-backed preload cache and a diagnostic hook that flips one finite sample's sign bit on the first cached read. The memory cache budget was reduced to 256 KiB and precise timing was disabled. The synthetic three-sentence Sky chapter first retained all three sentences.
+
+On Play, the [log](regenerated.log) shows a PCM checksum mismatch, eviction of the exact failing entry, a cache miss, and successful regeneration and insertion of sentence one. Sentences two and three were subsequently cache hits. The [recovery screen](recovering.png) and [regenerated screen](regenerated.png) capture the test, and the crash buffer was empty. The normal APK was restored and passed asset and signature verification (SHA-256 `38deea1e39be500f8a84457c7a37290986f602754ecec0f5fd7a5792f244b1e1`).
+
+The checksum detects accidental changes to finite PCM; it is not cryptographic authentication. Nineteen spool/prefetch tests and fifteen cache tests passed, including bit-preserving round trips, finite corruption and protection against removing a newer cache replacement. This test does not measure audible sound, phone performance, real storage failures, all cancellation races or precise word timing. The disk-backed preloader and diagnostic injection remain off by default.

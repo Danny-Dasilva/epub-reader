@@ -1,0 +1,7 @@
+# Android recovery boundaries and saved progress
+
+The normal Android APK (SHA-256 `fb7d277e59c0f9a5dc0d1d967c89434d19377f14dbb7b48b0fb121e78b90c1e6`) ran a synthetic three-chapter book with local Leokani/eSpeak on a disposable Android 15 x86-64 emulator with ARM translation and audio output disabled. The first and last linear chapters end in unpronounceable private-use characters; the middle chapter is non-linear.
+
+The [UI Automator test](RecoveryBoundaryTest.java) used the error recovery action, verified it skipped the non-linear chapter, and saw the final error without an invalid skip action or a false completion message. After the preceding sentence drained, the chapter slider indicated sentence 2 of 2. The [saved progress](saved-progress.json) also identifies that failed sentence as unfinished. See the [test output](test-result.txt) and [screenshot](recovery.png); the crash buffer was empty. Before the checkpoint fix, the same scenario passed the original boundary test but showed the prior sentence at 0%: [previous screenshot](before-checkpoint.png) and [output](before-checkpoint-test.txt).
+
+The host progress, completion and checkpoint tests passed; Android ARM64 release and no-default-feature checks passed, and the APK passed bundled-asset and v2-signature verification. This test does not establish audible quality, word-timing accuracy, spoken TalkBack behavior, or physical-device behavior. Audio output was disabled, and the Moto was not connected to ADB.

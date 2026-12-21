@@ -1,0 +1,11 @@
+# Live chapter preparation smoke test
+
+On 2026-11-11 a disposable Android 15 x86-64 emulator with ARM64 translation, 720×1604/280 dpi screen overrides and audio disabled ran experimental Sky APK SHA-256 `3a1fee96f402065195165b532f259fd98a3245cdf9296c5c537a1b7c5217ea20`. It was seeded with the local Leokani and eSpeak assets; the aligned model SHA-256 was `de0646aade03b80a60d0d78a8d948ba03f0d975b17e8fe73331a955fe3d9fdec`. Auto voice selected the available Leokani model.
+
+On the synthetic two-chapter EPUB, the stopped reader showed [2/2 prepared and 0 queued](preparing.png); expanded details showed [2/2 retained](details-scrolled.png). Starting playback advanced through both chapters and reached [Playback finished](play-1.png), with 2/2 word-timed sentences in the final chapter. This did not instrument cache hits.
+
+On a separate 24-sentence synthetic JSON fixture, the stopped reader showed [2/24 prepared, 21 queued and sentence 3 preparing](long-preparing.png). During playback, the displayed queue changed from [21 queued and one in handoff](active-10.png) to [16 queued and six in handoff](active-18.png); the latter captured a word highlight. Pause held sentence 5 across two screenshots while preparation continued ([paused](paused.png), [later](paused-later.png)). A track tap selected [sentence 21](seek-start.png) and playback subsequently advanced to [sentence 22](seek-playing.png).
+
+The library startup text incorrectly instructed readers to choose an EPUB when a book was already present ([before](library.png)). The next build changes it to “Choose a book or add an EPUB” ([after](library-wording.png)). APK SHA-256 `53bc6b1738812d9ecb8bf02bcfc8c566f124938e9cbfaf6cfbfc4e9f4350b532` built, passed ZIP and v2 signature checks, and was installed on the Moto without clearing data; the Moto reader was not launched.
+
+The emulator had no audible output. These screenshots do not establish cache-hit behavior, natural sentence transitions, acoustic word-boundary accuracy, physical-phone performance, accessibility or full parity. Logs contained repeated `ALOOPER_POLL_CALLBACK` diagnostics; their performance impact was not measured. The private emulator, ADB server and temporary shared-memory files were stopped and removed after testing.

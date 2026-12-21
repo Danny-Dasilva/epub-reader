@@ -1,0 +1,26 @@
+# Experimental aligned Phonon prebuffer
+
+`benchmark-phonon-aligned-prebuffer` is an opt-in Android benchmark feature; it includes the existing `benchmark-phonon-pipeline` and is not enabled by default. Unlike the deferred lookahead candidate, this pipeline aligns a complete sentence before its metadata and PCM enter the audio queue. It can therefore avoid intentionally submitting a sentence before its timing is available. It still depends on model-estimated ranges, not independently labeled acoustic word boundaries.
+
+Before starting AudioTrack, the consumer captures the original ordered queue events until either two complete sentences with structurally valid timing are collected, eight PCM chunks are collected, or ten seconds pass after the first queue event. A queue disconnect (including a completed single-sentence book), cancellation, an error, malformed events, or missing timing ends the collection sooner. The original warning/metadata/audio FIFO is replayed for well-formed data. Malformed queue data becomes an error after any previously accepted audio; unaligned sentences retain the sentence-level fallback. Pipeline timing ranges failing its source-boundary/frame checks are cleared and marked unavailable for this feature. The consumer takes no timeline or platform lock while waiting. The existing output path owns pause and resume; the extra deadline counts wall time while paused and does not resume playback.
+
+At 24 kHz, eight 12,000-frame mono f32 chunks are at most **96,000 frames, four seconds, or 384,000 PCM bytes by sample length**; the final chunk can be shorter. This is not a total-memory bound: Vec capacities, metadata, full sentence buffers, the existing eight-second transport, the model, aligner and runtime allocations are additional. Collection can stop partway through a long first or second sentence; its remaining chunks stay in the original queue and play in order. If the first sentence has missing or invalid timing the prebuffer releases immediately; if a later sentence is unavailable, it releases at that boundary. The 10-second deadline begins when the first Begin arrives, **after** the pipeline has already synthesized and attempted to align the first sentence, so total startup latency can be much longer. A single short book is released as soon as the queue closes, rather than waiting for a nonexistent second sentence.
+
+The buffer is a bounded experiment to absorb temporary timing variability, not a guarantee of continuity. If sustained synthesis plus alignment produces audio more slowly than it is played, any finite initial buffer is eventually exhausted; output gaps or an explicit rebuffer/fallback policy remain unavoidable. This feature does not introduce a mid-playback pause/rebuffer policy. Cancellation can interrupt queue waiting, but a model or CTC call already in progress cannot be preempted. Paused playback, Android lifecycle, GPU rendering, audible transitions and physical-device timing remain unverified. The feature is intentionally incompatible with `benchmark-pipeline-first-write`, whose wait-for-first-write policy conflicts with collecting future sentences before first write.
+
+## Validation
+
+The real Flume PCM queue's standalone suite passed 49 tests, including two-sentence FIFO, eight-chunk bound with tail retained, single-sentence closure, deadline, cancellation even when the cancellation sender remains open, unaligned fallback, malformed PCM, and error order. The wait rechecks liveness at most every 20 ms while scheduled; this is not a hard real-time guarantee. The existing `AudioPlaybackControlTest` also passed its host test including pause-before-start behavior. These do not test Android platform calls or a model.
+
+Android source metadata-only checks passed for the normal configuration, this feature, and this feature combined with `benchmark-output-trace` and `benchmark-highlight-observe`, using pre-existing machine-local dependency metadata. Dependency source changes, a fresh Cargo build, native linking, Android execution and audio are not covered. Reproduce from the repository root:
+
+```sh
+export TMPDIR=/home/danny/Documents/personal/epub-reader/rust-mobile/package81-6eGpq0/tmp
+rustup run 1.97.1 rustc --edition=2021 --test rust-mobile/apps/android/src/pcm_queue.rs -L dependency=rust-mobile/target/debug/deps --extern flume=rust-mobile/target/debug/deps/libflume-43b60861568f5eca.rlib -o "$TMPDIR/aligned-prebuffer-tests"
+"$TMPDIR/aligned-prebuffer-tests" --test-threads=1
+python3 rust-mobile/prototypes/android-phonon96-metadata/check-prebuffer102.py normal --actual
+python3 rust-mobile/prototypes/android-phonon96-metadata/check-prebuffer102.py prebuffer --actual
+python3 rust-mobile/prototypes/android-phonon96-metadata/check-prebuffer102.py prebuffer-trace --actual
+```
+
+The `experimental_aligned_prebuffer` benchmark event reports reason, sample-frame count, completed sentence count, wait duration, nominal time cap and chunk cap. It does not establish audible output, measured underrun duration, human alignment accuracy or a performance improvement. Compare this feature with the existing lookahead and normal builds on the same physical Android phones, fixture and output routes, using complete UI-state traces, actual audio capture and independently annotated word boundaries before choosing a default.

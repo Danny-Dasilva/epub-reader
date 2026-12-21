@@ -1,0 +1,9 @@
+# Phonon standalone-dollar smoke on a disposable Android emulator
+
+A fresh API 35 x86-64 emulator with ARM64 translation, software graphics and audio disabled ran the current-source normal-feature debug APK. APK SHA-256 `5310f2412581120416fc0120952c59bbb8a479d76299d4bd88813e5cf3b47824` matched both the host file and installed APK. A real 1.5 GiB allocation succeeded before boot and a 1 GiB allocation succeeded after boot, before installation.
+
+The synthetic [EPUB](fixture.epub) contains `A $ B. The lighthouse shines brightly.` Its SHA-256 `f5f28e39026efa49e4331abd3e7026a1b3f4315b89e004d4bc99e93a6e6afd4a` matched on host and guest before playback and after playback. Phonon was selected in the disposable app's private preference. The pinned Phonon and unsigned CTC alignment assets matched the six-file [manifest before](models-before.sha256) and [after](models-after.sha256), using filename-safe `find -exec sha256sum {} +`. The unsigned CTC model hash was `cd5040c147381580ed73258143dd8e0c28e800a09e74ee42ee2b3e8cb4d760a3`.
+
+One bounded 120-frame capture showed [Playing](playing.png), then [“Word highlighting is unavailable for this sentence.”](warning.png), then [Playback finished](finished.png). The captured book text region remained visually unchanged throughout the sampled frames; a highlight between samples cannot be ruled out. The warning screenshot does not identify which of the fixture's sentences triggered it, so this smoke does not establish that the standalone dollar sign specifically caused the warning. It also does not validate word-boundary accuracy, pronunciation, acoustic quality, smoothness, or physical-device performance; emulator audio was disabled.
+
+The app was force-stopped, the dedicated emulator, display and ADB server were stopped, and only this test's disposable AVD directory was removed. No physical devices or pre-existing AVDs were used.

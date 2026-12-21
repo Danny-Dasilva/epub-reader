@@ -1,0 +1,216 @@
+[package]
+name = "narrator-android"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[features]
+# Diagnostic only: force a window before a playback job is registered.
+diagnostic-startup-delay = []
+# Test-only metadata trace for queue registration, delivery and UI snapshots.
+diagnostic-queue-audit = []
+# Logs only timeline gesture geometry in disposable diagnostic builds.
+diagnostic-timeline-touch = ["gpui-mobile/diagnostic-touch-input"]
+# Disposable test: trace chapter-preload retries without logging book text.
+diagnostic-preload-retry = ["reader-chapter-preload"]
+# Disposable test: fail one sentence once, then run the real preloader.
+diagnostic-preload-retry-once = ["diagnostic-preload-retry"]
+# Disposable comparison: bypass long-sentence cache lookup in playback.
+diagnostic-long-force-stream = ["diagnostic-cached-output-digest"]
+experimental-android-wake-dispatch = ["gpui-mobile/android-looper-wake-dispatch"]
+# Stream a long Leokani sentence if preparation still has several chunks left.
+# Keep the existing feature name for the recorded benchmark commands.
+experimental-long-preload-interrupt = ["reader-preload-alignment-handoff"]
+experimental-sky = []
+# Diagnostic only: evaluate model-derived Sky timing on a staged graph.
+benchmark-sky-model-timing = ["benchmark-sentence-trace", "experimental-sky"]
+# Diagnostic only: compare bounded startup buffering for Sky.
+benchmark-sky-prebuffer = ["benchmark-sky-model-timing"]
+# Android AccessKit adapter; included in the pre-alpha default.
+experimental-android-a11y = ["gpui-mobile/android-a11y"]
+# Chapter-boundary fence; kept as a named feature for diagnostic builds.
+experimental-chapter-sleep-gate = ["reader-active-sleep"]
+# Diagnostic only: pause between a boundary release and its admission.
+benchmark-chapter-admission-race = ["benchmark", "experimental-chapter-sleep-gate"]
+# Diagnostic only: exercise the fence's bounded fallback warning.
+benchmark-chapter-fence-fallback = ["benchmark", "experimental-chapter-sleep-gate"]
+default = ["reader-background-images", "reader-ime-viewport", "reader-sentence-tap", "reader-sentence-cache", "reader-chapter-preload", "reader-preload-alignment-handoff", "experimental-long-preload-interrupt", "reader-spooled-prefetch", "experimental-preload-disk-cache", "experimental-android-a11y", "reader-active-sleep", "experimental-chapter-sleep-gate", "experimental-sky", "reader-adaptive-highlight-poll"]
+# Bounded reuse of complete, aligned sentences.
+reader-sentence-cache = []
+# Bounded independent chapter preparation while stopped.
+reader-chapter-preload = ["reader-sentence-cache"]
+benchmark-chapter-preload = ["benchmark-sentence-cache", "reader-chapter-preload"]
+# Separate opt-in for cache hit/miss traces in diagnostic APKs.
+benchmark-sentence-cache = ["benchmark", "reader-sentence-cache"]
+# Metadata-only Sky cache tracing for isolated device diagnostics.
+diagnostic-sky-cache = ["experimental-sky", "reader-sentence-cache"]
+# Diagnostic only: timestamp preload contention without changing release profiles.
+diagnostic-preload-timing = ["diagnostic-sky-cache"]
+# Disposable comparison: hash cached PCM and word intervals before queueing.
+diagnostic-cached-output-digest = ["diagnostic-preload-timing"]
+# Disposable Android comparison of one or two Leokani inference threads.
+diagnostic-leokani-inference-threads = ["diagnostic-cached-output-digest"]
+# Disposable comparison build using the pre-handoff Leokani behavior.
+diagnostic-no-leokani-handoff = ["diagnostic-preload-timing"]
+# Use a small cache only in disposable device tests of capacity transitions.
+diagnostic-small-preload-cache = ["diagnostic-preload-timing"]
+# Experimental chapter retention on the app-private temporary spool.
+experimental-preload-disk-cache = ["reader-chapter-preload", "reader-spooled-prefetch"]
+# Disposable-emulator capacity test; default spool size is unchanged.
+diagnostic-small-preload-disk = ["experimental-preload-disk-cache", "diagnostic-small-preload-cache"]
+# Exercise durable preparation while both live audio tiers are under pressure.
+diagnostic-saved-preload-pressure = ["diagnostic-small-preload-disk"]
+# Disposable UI test: keep the initial retained-audio inventory unresolved.
+diagnostic-inventory-checking-delay = ["reader-sentence-cache"]
+# Disposable-emulator probe: corrupt one retained sample before playback.
+diagnostic-preload-disk-corruption = ["experimental-preload-disk-cache", "diagnostic-small-preload-cache"]
+# Experimental worker handoff for an eventual cached-audio startup path.
+experimental-early-cache-start = ["reader-preload-alignment-handoff", "experimental-sky"]
+# Opt-in experiment; the cached Leokani frontend is not recomputed at startup.
+experimental-leokani-early-cache = ["experimental-early-cache-start"]
+# Recompute the frontend before early cache reuse. Benchmark transports
+# explicitly use their established path.
+# This duplicates model sessions temporarily, so device memory still matters.
+experimental-leokani-verified-early-cache = ["experimental-leokani-early-cache"]
+# Opt-in verified Leokani reuse; Sky early reuse stays separately opt-in.
+reader-verified-leokani-fast-start = ["experimental-leokani-verified-early-cache"]
+experimental-sky-early-cache = ["experimental-early-cache-start"]
+# Disposable cancellation test: pause after eSpeak loads, before G2P loads.
+diagnostic-early-verifier-pause = ["experimental-leokani-verified-early-cache", "diagnostic-preload-timing"]
+# Device-only trace for contention between preload inference and Play.
+benchmark-preload-contention = ["benchmark-sentence-cache"]
+# Bounded same-sentence alignment handoff.
+reader-preload-alignment-handoff = ["reader-chapter-preload"]
+benchmark-preload-handoff = ["benchmark-preload-contention", "reader-preload-alignment-handoff"]
+# API 30+ application-level keyboard occlusion handling.
+reader-ime-viewport = []
+reader-background-images = []
+benchmark = []
+# Diagnostic elapsed-time samples; never changes the production sleep timer.
+benchmark-active-clock = ["benchmark"]
+# Rate-aware timer; further lifecycle and full-duration validation is needed.
+reader-active-sleep = []
+# Keep diagnostic clock tracing and the original feature alias.
+benchmark-active-sleep = ["benchmark-active-clock", "reader-active-sleep"]
+# Synthetic 5/10 second presets for device expiry validation only.
+benchmark-short-sleep = ["benchmark-active-sleep"]
+# Synthetic PCM integration probe; debug benchmark builds only.
+benchmark-short-stream = ["benchmark"]
+# Experimental timing probe only; do not ship without device validation.
+benchmark-cold-align-overlap = ["benchmark"]
+# Experimental deferred Phonon alignment model loading; benchmark builds only.
+benchmark-lazy-align = ["benchmark"]
+# Experimental bounded fallback for Phonon phrases longer than CTC can align.
+benchmark-phonon-long-stream = ["benchmark"]
+# Diagnostic only: compare bounded windowed CTC on long Phonon sentences.
+benchmark-phonon-windowed-align = ["benchmark", "reader-align/windowed-experiment"]
+# Diagnostic: start PCM before optional background alignment; never ship as a default.
+benchmark-phonon-deferred-windowed = ["benchmark", "reader-align/windowed-experiment"]
+# Diagnostic only: allow a bounded first-sentence alignment pre-roll.
+benchmark-phonon-startup-align = ["benchmark-phonon-deferred-windowed"]
+# Diagnostic only: bound alignment work to one running and one queued sentence.
+benchmark-phonon-lookahead-align = ["benchmark-phonon-startup-align"]
+# Compatibility alias for older benchmark commands; long-phrase playback is
+# now included in the normal build.
+benchmark-long-leokani = ["benchmark"]
+# Experimental bounded extra sentence staging; benchmark builds only.
+benchmark-sentence-stage = ["benchmark"]
+# Multi-sentence, byte-bounded producer lookahead.
+reader-prefetch-stage = []
+benchmark-prefetch-stage = ["benchmark", "reader-prefetch-stage"]
+# App-cache-backed lookahead, enabled by default with bounded memory fallback.
+reader-spooled-prefetch = ["reader-prefetch-stage"]
+benchmark-spooled-prefetch = ["benchmark", "reader-spooled-prefetch"]
+# Experimental latest-only background image preparation.
+benchmark-background-images = ["benchmark", "reader-background-images"]
+# Compare bounded batch handoffs with the single-image worker.
+benchmark-background-image-batches = ["benchmark-background-images"]
+# Bounded per-sentence timings; diagnostic builds only.
+benchmark-sentence-trace = ["benchmark"]
+# Observe queued segment boundaries and output starvation; diagnostics only.
+benchmark-output-trace = ["benchmark"]
+# Diagnostic only: adapt UI polling near known word boundaries.
+# Schedule clock samples near known word edges; never predict audio position.
+reader-adaptive-highlight-poll = ["dep:async-io"]
+benchmark-adaptive-highlight-poll = ["benchmark", "reader-adaptive-highlight-poll"]
+# Producer synthesizes while a worker aligns and forwards the preceding sentence.
+benchmark-phonon-pipeline = ["benchmark"]
+# Diagnostic only: bounded two-sentence PCM prebuffer for the aligned pipeline.
+benchmark-phonon-aligned-prebuffer = ["benchmark-phonon-pipeline"]
+# Compare aligned startup buffering with the normal synthesis and spool path.
+benchmark-default-phonon-prebuffer = ["benchmark"]
+# Compare a shorter startup deadline without changing the normal reader.
+benchmark-phonon-short-prebuffer = ["benchmark-default-phonon-prebuffer"]
+benchmark-phonon-medium-prebuffer = ["benchmark-default-phonon-prebuffer"]
+# Delay the second synthesis until the first PCM write completes.
+benchmark-pipeline-first-write = ["benchmark-phonon-pipeline"]
+# Experimental two-sentence Leokani context; benchmark builds only.
+benchmark-leokani-primed = ["benchmark"]
+# Observes presented sentence/word state for the grouped-speech smoke only.
+benchmark-leokani-primed-observe = ["benchmark-leokani-primed"]
+# Observe accepted UI highlight state without choosing a speech pipeline.
+benchmark-highlight-observe = ["benchmark"]
+# Compatibility alias for benchmark runs; IME support is a normal reader feature.
+benchmark-ime-viewport = ["benchmark", "reader-ime-viewport"]
+# Sentence taps use the Android-scoped GPUI touch guard. Further accessibility,
+# complex-script hit testing, and multi-touch validation remain necessary.
+reader-sentence-tap = ["gpui/reader-tap-prototype"]
+# Backward-compatible diagnostic alias.
+benchmark-sentence-tap = ["benchmark", "reader-sentence-tap"]
+# Experimental, opt-in English chapter heading speech rewrite.
+experimental-phonon-chapter-headings = []
+
+[lib]
+name = "narrator_android"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+unicode-segmentation = "1.12"
+reader-epub = { path = "../../crates/reader-epub" }
+reader-tts = { path = "../../crates/reader-tts", features = ["kale"] }
+reader-audio = { path = "../../crates/reader-audio" }
+reader-align = { path = "../../crates/reader-align" }
+reader-library = { path = "../../crates/reader-library", features = ["completed-chapter-clock"] }
+reader-search = { path = "../../crates/reader-search" }
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+base64 = "0.22"
+sha2 = "0.10"
+gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "13c716b687b47f96a677aaf46c8fa341fa7208da", default-features = false, features = ["component"] }
+gpui-mobile = { path = "vendor/gpui-mobile", default-features = false, features = ["file_selector"] }
+gpui = { package = "gpui-pre", version = "=0.3.6", default-features = false }
+log = "0.4"
+flume = { version = "=0.12.0", default-features = false, features = ["select"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+zip = { version = "=9.4.2", default-features = false, features = ["deflate-flate2"] }
+android-activity = { version = "0.6", features = ["native-activity"] }
+android_logger = "0.15"
+jni = "0.22"
+async-channel = "2.5"
+async-io = { version = "2.6", optional = true }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# Optimized benchmark binary while enabling Rust-side benchmark hooks. It is
+# intended only for the Android debug APK, whose debug manifest has the receiver.
+[profile.benchmark]
+inherits = "release"
+debug-assertions = true
+
+# Retain runtime FP16 dispatch without enabling FP16 for the whole app.
+[patch.crates-io]
+xn-gemm-common = { path = "vendor/xn-gemm-common" }
+# JNI jboolean uses an unsigned-byte return on Android ARM64; normalize the
+# ExceptionCheck result before converting it to Rust bool. See vendor notice.
+jni = { path = "vendor/jni-0.22.4" }
+jni-legacy = { package = "jni", path = "vendor/jni-0.21.1" }
+cesu8 = { path = "vendor/cesu8-1.1.0" }
+gpui-pre = { path = "vendor/gpui-pre" }
+gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }

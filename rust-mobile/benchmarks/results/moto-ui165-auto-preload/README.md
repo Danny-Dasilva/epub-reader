@@ -1,0 +1,9 @@
+# Experimental Auto chapter preload on Moto
+
+On 2026-11-11, diagnostic APK SHA-256 `535a81dad40fe3064480833a6e73dafdad03c6e66868bc87f64a8b5ec2e2124d` was installed on the Moto G 5G 2025 without clearing app data. It built with `benchmark-chapter-preload`, passed ZIP and signature verification, and passed 16 KiB ELF alignment checks; the phone uses 4 KiB pages. Two model-selection and seven preload-scheduler host tests passed.
+
+The synthetic lighthouse chapter was selected while stopped. Generation speed was changed to 1.10× to clear the earlier cache and voice was changed to Auto (`auto-settings.png`). The stopped timeline showed three retained and zero waiting (`auto-ready.png`). On subsequent Auto playback, the diagnostic recorded Leokani cache hits for all three speakable sentences (`auto-playback-log.txt`). The fourth indexed sentence is a duplicate heading skipped by the narration cursor. These are observations from one short fixture on one device, not proof of acoustic quality or whole-chapter preload coverage.
+
+The worker resolves Auto with the same installed-model and cached-probe policy as playback and only runs when that selects Leokani. Playback resolves again, and cache identity includes the chosen model and voice files. The worker remains opt-in: Phonon, long or incompletely mapped sentences, long chapters exceeding the 8 MiB cache, startup contention, model selection changes, cancellation, lifecycle, and audio/word-timing quality need further work and validation. Its startup still performs path and model-selection reads on the UI thread.
+
+After the test, generation speed was restored to 1.00× and voice remained Auto; dark theme and 1.25× playback remained unchanged. The non-experimental UI164 APK (SHA-256 `7eeb670dec534bb9ae45af674b1ae3993dc5b7dc63de505f6bf2444f46ce773c`) was reinstalled and the app returned to the library.

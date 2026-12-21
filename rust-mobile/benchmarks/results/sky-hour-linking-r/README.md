@@ -1,0 +1,9 @@
+# Sky linking-r transcript coverage
+
+The Sky eSpeak frontend pronounces `The hour is late.` with an additional linking `ɹ` after the isolated pronunciation of `hour`. The conservative transcript matcher previously rejected the whole sentence. It now permits that specific extra sound only for `hour`, before a vowel-initial following word separated by whitespace, and still requires the complete utterance and all other words to match. The spoken transcript retains original source byte ranges; the change does not alter synthesized audio.
+
+Twenty focused transcript tests passed, including rejection of consonant context, punctuation between the words and unrelated mismatches. A host probe using the system eSpeak library (`6c74b2fed5524422896fa3e6010ecdc8bf499bf16d21e4690aaf5d880f5dc573`) produced separate ranges for all four words. A separate Sky/CTC probe with bundled host eSpeak (`fbf2c8ceb0e954b3c55b5651d003069ee3d3dedae53fddb0bc4c4ac9ee6f6277`) produced the [ordered intervals](alignment.txt); these are model estimates, not independent acoustic labels.
+
+The normal Android APK built and passed asset and signature checks. A [silent emulator run](../emulator-sky-hour/README.md) showed separate word marks with Sky and CTC. Pronunciation and acoustic timing on physical devices, other eSpeak versions and other linking contexts remain unverified.
+
+To repeat the frontend probe, build `reader-tts` in the shared release target, compile [frontend-probe.rs](frontend-probe.rs) with `rustc --extern reader_tts=target/release/libreader_tts.rlib -L dependency=target/release/deps`, and provide an eSpeak library path. The Sky/CTC probe is built from `benchmarks/sky-v3-rust/Cargo.toml`; run its `--align-text` mode with Sky, eSpeak, CTC model and vocabulary paths and a compatible `ORT_DYLIB_PATH`.

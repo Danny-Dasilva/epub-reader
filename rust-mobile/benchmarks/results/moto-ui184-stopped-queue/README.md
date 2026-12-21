@@ -1,0 +1,7 @@
+# Stopped chapter preparation queue on Moto
+
+On 2026-11-11, an instrumented Android build played a synthetic 122-sentence EPUB on a Moto G 5G 2025, then paused and selected a previous sentence to enter stopped preparation. The reader showed `11 retained · 103 waiting · cache full` ([screenshot](stopped.png)). Dragging over the scheduled remainder showed `Seek 59 of 122 · Waiting` ([screenshot](waiting-preview.png)); releasing the drag started the selected sentence. The synthetic fixture was closed afterward.
+
+The scheduler now reports compact, sorted waiting ranges as well as its count; the track uses those ranges when stopped. This keeps scheduled work distinct from unplanned gaps and retained audio without enumerating every sentence. The count also avoids double-counting an urgent retry of the same capacity-blocked sentence. Fifteen scheduler tests, including a 20,000-step deterministic replan/retry check and a million-sentence compact-range case, and five timeline tests passed. Cache inventory and scheduler state are sampled under separate locks, so a live snapshot can span a transition. This one-device smoke test does not cover every queue state, memory pressure, accessibility, or acoustic continuity.
+
+The normal APK (SHA-256 `9868cecc54aff16ef4c7ebf2f24ddd4ea39fe3e95f291d4808ba1783fb3063e5`) passed ZIP, signature and 16 KiB ELF alignment checks, was installed without clearing app data, and launched. The stopped-queue interaction was tested on the instrumented build rather than independently on this APK.

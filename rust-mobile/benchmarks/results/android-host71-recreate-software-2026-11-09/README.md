@@ -1,0 +1,7 @@
+# Software-rendered retry: no boot
+
+A fresh private API 35 x86-64 emulator was started with `-gpu swiftshader_indirect` and a five-minute absolute boot deadline. It did not connect to its private ADB server or finish boot before that deadline, so no APK or fixture was installed and this run provides no app or Activity-recreation result. Its runner exited with `emulator did not complete boot`; the `finally` cleanup stopped the private emulator, ADB server and X display and removed its AVD. A real 1.5 GiB preboot allocation succeeded; the postboot allocation was not reached.
+
+The [emulator log](emulator.log) identifies SwiftShader selection and says it is showing a crash dialog for consent, followed by crashpad annotations describing the preceding host-GPU crash. The record does not establish why this attempt failed to boot. No shared crash report was modified or deleted. A future isolated test could investigate that dialog before launching, while preserving crash evidence. Neither software nor host-GPU emulator results can prove physical-device GPU presentation retirement.
+
+The [first attempt](../android-host71-recreate-2026-11-09/) opened the synthetic book and started a foreground service, but its emulator exited before recreation. The separate [host-GPU retry](../android-host71-recreate-retry-2026-11-09/) did not finish booting. The [runner](run.py), candidate APK hash in the first report, and [selected source hashes](sources-before.sha256) are retained. The actor host remains experimental and does not replace the production NativeActivity host.

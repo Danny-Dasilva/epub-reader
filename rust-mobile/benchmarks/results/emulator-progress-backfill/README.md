@@ -1,0 +1,7 @@
+# Legacy library progress recovery
+
+On 2026-11-11, a disposable Android 15 emulator with ARM64 translation was seeded with one synthetic EPUB and one synthetic parsed-JSON book. Both had saved positions and no preview records. Without opening either book, the library created two persisted previews: 33% for the EPUB and 50% for the JSON book. The resulting progress strips and Continue Reading card are visible in [the screenshot](library-after.png). The EPUB used `moto-ui109/two-chapters.epub`; the JSON came from the synthetic `android-follow-return-2026-11-09/fixture.json`.
+
+Background work is serialized with cover loading and limited to the current cover window. It reads at most 8 MiB of source data and rejects EPUBs whose declared expanded archive size exceeds 16 MiB; a single in-flight parse cannot be interrupted. Larger books still obtain a preview when opened. Host tests cover size rejection, persistence, a changed saved position and both formats. The screen test covers two small fixtures only; it does not measure memory, CPU use, responsiveness under long parsing, large libraries, playback or accessibility.
+
+Experimental Sky APK SHA-256 `3a1fee96f402065195165b532f259fd98a3245cdf9296c5c537a1b7c5217ea20` passed ZIP and v2 signature checks and was installed on the Moto without clearing data. It was not launched on the Moto. The disposable emulator and its private ADB server were stopped and its shared-memory files removed after the test.

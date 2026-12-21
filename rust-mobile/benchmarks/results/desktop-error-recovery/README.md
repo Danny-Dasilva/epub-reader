@@ -1,0 +1,7 @@
+# Desktop unpronounceable sentence recovery
+
+The desktop reader now offers “Skip sentence and continue” for a Leokani frontend error on unpronounceable text. The action is bound to its playback session, book and target, and follows linear reading order. It is unavailable at the end of the book. When the preceding sentence is fully prepared and its audio has drained, the failed sentence becomes the saved unfinished position; otherwise the previous presentation checkpoint is retained.
+
+The [isolated Xvfb/AT-SPI test](check.py) used the real local Leokani/eSpeak model, null audio, and the synthetic three-chapter Android recovery fixture. It activated the action, crossed over a non-linear chapter, observed the final error without a skip action, and checked that the final failed sentence was saved unfinished. The retained accessibility node had become unavailable and did not restart playback. See [output](result.txt), [first error](first-error.png), and [final error](final-error.png). The tested Linux debug executable SHA-256 is `c99f9d7a33ce79c4dc8d1aad517d55e149fbc4624e76b957ee1f6d1a462e3681`.
+
+The desktop suite passed 214 tests with 13 ignored; the real-model null-audio failure test and a separate drained/complete checkpoint guard test also passed. The test does not establish audible quality, word timing accuracy, spoken screen-reader output, or behavior on Windows and macOS. Desktop pitch-preserving playback speed remains experimental and is not connected to the reader. The Moto was not visible to ADB.

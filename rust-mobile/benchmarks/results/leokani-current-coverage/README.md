@@ -1,0 +1,11 @@
+# Pound amounts and “for the” word highlighting
+
+The Leokani eSpeak provenance mappers on native and web now recognize bounded pound amounts such as `£5` and `£12.50` as complete displayed source ranges. They also split the specifically observed reduced eSpeak group `fəɹðə` or vowel-context `fəɹðɪ` into the adjacent source words “for” and “the.” Both changes require the rest of the phrase to reconcile, and the existing model-token checks still validate the ranges. Neither change alters the phonemes sent to synthesis.
+
+The current native [30-sentence before](before.json) and [after](after.json) runs used the same real voice and contextual-first frontend. “She paid £5 for the ticket.” changed from no mapped words to six; all 30 float PCM hashes matched. Other unmatched expressions remain, including a numeric range, a signed temperature and a path. Native tests cover malformed amounts, altered phonemes, five real-model currency cases and six joined-article cases; the library suite passed 115 tests with 49 ignored. The rebuilt desktop suite passed 215 tests with 13 ignored.
+
+Four real Chromium worker comparisons also preserved PCM: [before](web-before.json) → [after](web-after.json) word counts were 2→6, 2→3, 0→3 and 1→3. The browser test includes a v12 fallback when v13 is unavailable; older offline frontend versions retain their earlier mapping until updated. Frontend validation and web playback, cache and timeline regressions passed. The web shell is v105.
+
+On an audio-disabled Android 15 x86-64 emulator using ARM translation, the [previous APK](../emulator-pound-highlight/baseline/frame-10.png) showed an incomplete-highlighting warning and the [updated APK](../emulator-pound-highlight/candidate/frame-13.png) highlighted `£5`. Both crash buffers were empty. The normal ARM64 release build, no-default-feature check, APK asset verification and v2 signature check passed. The updated APK SHA-256 is `84934ea57eb93c73c52c9a58b0836b9e8e797931108fd23e85b337165bf586e4`; the temporary baseline APK was removed after testing to save space.
+
+The word intervals are model-derived, not independently verified acoustic boundaries. These tests do not establish audible quality, transition naturalness, timing smoothness or physical-device performance. The Moto was not connected.

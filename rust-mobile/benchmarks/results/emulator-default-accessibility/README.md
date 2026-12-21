@@ -1,0 +1,5 @@
+# Default Android accessibility bridge
+
+The normal pre-alpha Android build now includes the GPUI Android accessibility bridge. A disposable, silent Android 15 x86_64 emulator with ARM translation ran the standard APK (SHA-256 `571da8fd188c1d332d55138311b7850cd7cdc5444782e551d66651562c07a713`) with a synthetic book and no voice model. Android UI Automator found `Chapter progress` as a seek bar with range information. The [test](test-result.txt) accepted forward and backward accessibility actions and observed its value change 1 → 2 → 1; the crash buffer was empty. The expected missing-voice notice appeared after seeking.
+
+This verifies one node and its actions on a software emulator. It is not a spoken TalkBack traversal, real playback, lifecycle, rotation, full-control accessibility, performance or physical-device test. GPUI constructs accessibility updates when the adapter is active, but the effect on mobile frame time and battery has not been measured. Earlier opt-in tests exercised additional reader, settings and library actions; they are not substitutes for testing the current standard build. The emulator and private ADB server were shut down.

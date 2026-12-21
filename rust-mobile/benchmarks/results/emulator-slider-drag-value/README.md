@@ -1,0 +1,7 @@
+# Android chapter slider drag value
+
+On a disposable, silent Android 15 x86-64 emulator with ARM translation, the normal APK (`20fb947d1cebe4870bc8d55b375fcb8a80a9017212e2054caef4986ce51675b9`) opened a synthetic 24-sentence chapter without a voice model. During a held injected drag, Android instrumentation observed the slider's range value **19** and description **“Seek 19 of 24 · Not prepared”** ([result](test-result.txt), [screen](preview.png)). The crash buffer was empty. A separate [initial held-drag run](initial-held/test-result.txt) saw value 7 on touch-down. The tightened test waits for a preview in the second half of the chapter, so it checks movement rather than just touch-down.
+
+Two earlier setup attempts used a plain UI Automator tree dump and found only the activity root; the [second capture](second-attempt/reader.png) showed the book open. The successful runs started the instrumentation test before injecting the gesture. The reason for the plain dump's missing nodes was not established.
+
+This tests an Android accessibility node and synthetic emulator input, not spoken TalkBack, a physical finger gesture, cancellation after a moved drag, audio playback, or the Moto. The [runner](run.py) creates a disposable AVD and private ADB server, uses the fixture from `emulator-submitted-prefix`, and requires the test JAR built by `benchmarks/android-timeline-description/build.sh` at the path shown in the script. It deletes its disposable device data afterward.

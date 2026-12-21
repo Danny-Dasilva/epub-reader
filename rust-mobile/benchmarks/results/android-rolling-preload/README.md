@@ -1,0 +1,11 @@
+# Android chapter preparation beyond cache capacity
+
+Android keeps the selected sentence and the next nine in the protected window. When preparing a farther sentence would exceed the cache budget, the preloader can evict less recently used audio farther ahead in the same chapter. The scheduler continues forward after eviction. A seek replans from the audio actually retained, and the cache still reports full when it cannot make enough room without displacing audio it needs sooner. The existing memory and disk byte limits apply.
+
+The [diagnostic run](run.py) used the normal disk spool and a reduced 256 KiB memory budget (`diagnostic-small-preload-cache`) on a disposable Android 15 x86-64 emulator translating ARM64. With the 24-sentence Leokani fixture, the [admission log](diagnostic/admissions.log) recorded every sentence in order exactly once before playback. The [stopped slider](diagnostic/stopped-result.txt) reported 24 prepared and 15 retained. The [screen](diagnostic/preparation.png) shows the preparation count and the retained regions of the track. The [playback log](diagnostic/playback.log) recorded ten initial cache hits with word timings and first output submission. The crash buffer was empty.
+
+The 81 host tests include a scheduler and cache integration case that fills the cache, rotates farther audio, and seeks to an evicted position. The ARM64 standard and diagnostic builds, the no-default-feature check, and archive and signature verification passed. The [standard APK hash](default/apk.sha256) records the build used for the ordinary smoke test. The Moto was absent from ADB. The emulator runs were silent. General chapter lengths, physical-device performance and battery use remain open.
+
+To reproduce the diagnostic run, stage the `diagnostic-small-preload-cache` build at `/tmp/narrator-rolling-preload-diagnostic.apk` and the [timeline test JAR](../../android-timeline-description/README.md) at `/tmp/narrator-rolling-preload-test.jar`.
+
+The standard APK passed separate [stopped](default/stopped-result.txt), [playing](default/test-result.txt), and [paused](default/paused-result.txt) queue checks at 320 × 640 and 1.75× system text. Its crash buffer was empty. The reduced-budget diagnostic run establishes the observed eviction behavior at capacity.

@@ -1,0 +1,9 @@
+# Job-scoped submitted-audio snapshot
+
+An isolated Android 35 x86-64 software emulator with ARM translation and silent output ran APK `80df13b025825c2473175fe5f3c44137ee0384f0abed7aab9cd58e7619632cb4` with local Leokani/eSpeak assets and the synthetic 24-short-sentence [book](book.json). Its [library index](library.json) was seeded only in the disposable emulator.
+
+The stopped reader showed preparation. During playback the [summary](live.png) displayed one sentence sent to the player and 16 queued. Playback later reached [completion](complete.png), and tapping the track restarted playback from the middle ([replay](replay.png)). The reader process remained alive and the sampled events had no reader crash or ANR. This is not a controlled comparison against the old counter or proof of exact buffer occupancy. A submitted sentence may be partial, queued and sent counts may overlap, and the 120 ms snapshot can still lag the output clock.
+
+Host tests exercised a delayed old-track write after replacement, current-track accounting, job-fence replacement, and Rust snapshot fallback, monotonicity and job isolation. Android Rust metadata and Java compilation checks passed. The app's sound, actual word-boundary accuracy, real device performance, rapid replacement stress and Bluetooth behavior were not tested. This APK was not installed on the Moto.
+
+A follow-up host test now combines the real write loop, output identity gate and job clock fence: it observes the first accepted partial write while the second is blocked, replaces the track and job, then releases the old write. The old write cannot alter the new counter, the old job cannot sample the new output, and the new job can sample its own accepted frames. Fifty repetitions passed. This is a deterministic host interleaving, not an Android AudioTrack stress or latency measurement.

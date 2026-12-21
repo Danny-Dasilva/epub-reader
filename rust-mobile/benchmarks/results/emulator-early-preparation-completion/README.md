@@ -1,0 +1,5 @@
+# Experimental cached start: preparation completion
+
+A private silent Android 35 x86_64 emulator running the opt-in diagnostic APK used the same [three-sentence Sky fixture](../emulator-preload-retirement/book.json). The [first-output screen](first-output.png) shows one retained sentence, one still to prepare and sentence 2 finishing. The [trace](events.log) records Play at 58.396 s and first output at 58.662 s. Sentence 2 finished synthesis and alignment at 81.291 s and its next lookup hit the cache. The later [screen](after.png) no longer shows the finishing label and shows the next sentence being prepared. The sampled crash buffer was empty.
+
+The first sentence was short, and the second was not ready for over 22 seconds after Play in this translated-emulator run. Early output therefore did not provide a seamless transition. This is not a Moto latency benchmark or an audible/word-boundary validation. One earlier emulator attempt failed at APK installation and a retry encountered a still-used local port; the successful run used a fresh port.

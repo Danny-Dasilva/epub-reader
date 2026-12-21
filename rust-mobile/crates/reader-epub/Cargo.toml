@@ -1,0 +1,16 @@
+[package]
+name = "reader-epub"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+zip = { version = "=9.4.2", default-features = false, features = ["deflate-flate2"] }
+roxmltree = "0.21"
+html5ever = "0.27"
+markup5ever_rcdom = "0.3"
+flate2 = "1.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+percent-encoding = "2"
+unicode-segmentation = "1.12"

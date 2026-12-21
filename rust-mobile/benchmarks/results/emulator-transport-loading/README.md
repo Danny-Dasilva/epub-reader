@@ -1,0 +1,11 @@
+# Android playback startup indicator
+
+When an unpaused playback session is waiting for its first presented segment and the reader status is `Loading voice…`, the primary transport button now shows an open loading ring. It retains its existing Pause action and accessibility label. The ring rotates at a maximum of 15 fps when system animations are enabled and stays static when they are disabled. Paused, playing, warning and error states do not use the loading indicator.
+
+The 17 host playback-status tests passed. Android's normal ARM64 release build and no-default-feature release check passed offline. The normal debug APK passed staged-asset checks, exact packaged-native-library comparison, v2 signature verification and ZIP integrity verification. SHA-256: `fcab314fb5fa1dfd276afbd1d46387c222a322f1cad30c196d9d47e97f82c09b`.
+
+Two normal-APK emulator attempts with a disposable 100-word sentence did not capture the transient loading state: the [first](initial-failure.txt) did not observe the Pause control within 15 seconds, and the [second](normal-long-window-failure.txt) saw Pause after the loading text had cleared. A temporary APK with the existing `diagnostic-startup-delay` feature held startup for three seconds. On a silent Android 15 x86-64 emulator with ARM translation and a local Leokani voice, its [test](test-result.txt) observed `Loading voice…`, captured the [ring](transport-loading.png), activated Pause and observed Resume. The crash buffer was empty. This is a diagnostic capture, not a measurement of normal startup latency, animation smoothness, real audio, spoken TalkBack, or Moto performance.
+
+Afterward the default native library was rebuilt and byte-matched to the pre-diagnostic default library; the normal APK was restored and reverified. The temporary diagnostic package, its native libraries, and 355 MiB of regenerable Android packaging intermediates were removed. The normal APK, source and dependency caches were retained. The shared Rust target measured about 8.2 GiB and `rust-mobile` about 22 GiB afterward. The Moto was not connected and no APK was installed on it.
+
+The [runner](run.py) uses a private ADB server and disposable emulator data. Set `NARRATOR_TEST_APK` to a freshly built diagnostic APK to reproduce the held-state check; the diagnostic delay must not be shipped as the normal app.

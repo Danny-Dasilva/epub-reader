@@ -1,0 +1,5 @@
+# Queue summary: incomplete emulator check
+
+The candidate APK (`7be19fd9e2804339a1105f00b89bb047d023a7c63bd63697d903eef56392d395`) was installed on a fresh, silent Android 35 software emulator with a synthetic EPUB and staged Leokani assets. The stopped reader showed [queued and preparing states](preparing.png). On Play, it showed [a service-start failure](service-failed.png); playback never reached a state that could validate the new sent-ahead label.
+
+The [events](events.log) record a reader input-dispatch timeout on the Play tap and many Android system timeouts. The process then crashed with a [foreground-service startup deadline exception](runtime.log). The emulator experienced severe system load; this observation does not establish whether the crash or timeout would occur on a physical device or identify their cause. It does establish that the candidate did not pass this playback test. No audible behavior, queue-ahead presentation, or new timing guards were validated. The APK was not installed on the Moto.

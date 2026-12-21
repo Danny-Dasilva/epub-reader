@@ -1,0 +1,7 @@
+# Covered controls during Android playback
+
+A disposable, silent Android 15 x86-64 emulator with ARM translation ran the standard APK SHA-256 `460cb2875ed5cee845ddf14a1018ca7dfcae018f89b33b30b1152fea43a6d299` with local Leokani and a synthetic book. During a long first sentence, the test saved accessibility nodes for Next sentence and Follow, opened Settings, then attempted those stale actions. Android rejected both (`false`); after Settings closed, the first chapter and Follow state remained selected and the media session was still playing. A real injected screen tap on the visible Next sentence control then navigated to the last linear chapter and playback continued. See the [test output](test-result.txt) and [post-tap capture](returned.png). The crash buffer was empty.
+
+The [first attempt](title-lookup-attempt.txt) stopped before playback because its chapter-title text lookup did not match the accessibility tree, despite the visible reader. The corrected test uses the previous/next chapter enabled states to distinguish the first and last chapters. It requires its own explicit PASS marker in addition to the runner's result.
+
+This exercises one settings-panel interleaving and an injected touch with silent emulator output. It does not establish spoken TalkBack behavior, physical touch, sound quality, natural transitions or word timing accuracy. The Moto was absent from ADB. Reproduce by running `generate.py`, building the test jar using `build.sh /tmp/narrator-active-modal-test.jar` with `ANDROID_HOME` set, and running `run.py`.

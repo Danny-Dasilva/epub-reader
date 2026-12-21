@@ -1,0 +1,5 @@
+# Direct chapter progress accessibility action
+
+An isolated Android 35 x86-64 software emulator with ARM translation used the opt-in accessibility and Sky build (APK SHA-256 `aba3445d362b5d638639661825b3101e71728e6cb8db2bb2c963f92ed577732a`) and the synthetic EPUB from `../emulator-default-chapter-timer/fixture.epub`. No voice model was installed. The temporary UI Automator runner used the same legacy annotation stub described in `../emulator-timeline-a11y/README.md`.
+
+The [test](ProgressTest.java) observed `ACTION_SET_PROGRESS` on the chapter slider, rejected a missing value, a string and NaN, selected sentence 3, and clamped a request for 100 to the last sentence, 4. The [runner output](test-result.txt) reports the successful assertions. The source also restricts the action to enabled numeric controls with range metadata; that restriction was compiled and present in the tested APK, but unrelated control types were not exercised. This test does not verify spoken TalkBack, model loading, playback, lifecycle, physical devices, or full accessibility support. The bridge remains disabled in the standard build, and this APK was not installed on the Moto.

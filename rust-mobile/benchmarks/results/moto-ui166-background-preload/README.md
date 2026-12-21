@@ -1,0 +1,9 @@
+# Experimental background preload startup on Moto
+
+On 2026-11-11, diagnostic APK SHA-256 `7485aba3c46123f30a7661ca82c9460670560b83e183cac39f3a3e8574d63eab` was installed on a Moto G 5G 2025 without clearing app data. The experimental Android build passed, as did ZIP and signature verification, 16 KiB ELF-alignment checks, two cache-admission tests and two worker/installation barrier tests. The phone uses 4 KiB pages.
+
+With a synthetic lighthouse chapter selected while stopped, rapid changes to generation speed and voice resulted in Auto at 1.10× and the timeline subsequently showed three retained, zero waiting (`settings.png`, `ready.png`). Changing generation speed again and immediately pressing Play produced active playback (`immediate-play.png`). These are individual UI checks; they do not prove all cancellation interleavings, responsiveness under load, no startup delay, cache reuse in this run, audio quality or timing accuracy.
+
+Startup path and model-selection reads now run on a background executor. A pending request owns a cancellation token shared with cache admission; the UI adopts a returned worker only when its request and book, chapter, voice, speed and idle state still match. An installation barrier accounts for a startup that registered before installation. Replanning and cancellation still acquire short-lived cache/scheduler locks on the UI thread; an inference already underway cannot be interrupted. Auto/Phonon model changes, slow I/O, repeated navigation, cancellation races, background lifecycle and long chapters need broader testing. The worker is still opt-in.
+
+Generation speed was restored to 1.00×, voice remained Auto, dark theme and 1.25× playback remained unchanged, and the prior normal UI164 APK was reinstalled without clearing data. Its SHA-256 is `7eeb670dec534bb9ae45af674b1ae3993dc5b7dc63de505f6bf2444f46ce773c`.

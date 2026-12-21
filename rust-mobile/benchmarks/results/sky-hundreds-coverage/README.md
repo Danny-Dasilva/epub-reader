@@ -1,0 +1,3 @@
+# Three-digit Sky transcript coverage
+
+The host eSpeak frontend and the existing conservative Sky transcript mapper were exercised on `She counted N stars.` for every integer from 100 through 999. [The results](baseline.json) accepted 891 and rejected nine: `111`, `211`, `311`, `411`, `511`, `611`, `711`, `811` and `911`. In those cases the frontend's isolated numeric reading and candidate spelling differed in a vowel symbol. This is transcript coverage for a single template and voice, not an acoustic accuracy measurement. The mapper still rejects the nine forms rather than assuming the pronunciation difference is harmless.

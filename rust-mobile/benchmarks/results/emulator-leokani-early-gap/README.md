@@ -1,0 +1,5 @@
+# Opt-in Leokani early output with a cache gap
+
+A disposable silent Android 15 x86_64 translated emulator ran the `experimental-leokani-early-cache` diagnostic APK on the [four-sentence gap fixture](../emulator-leokani-prefix-gap/README.md). The middle sentence lacked a complete cached word mapping. The [trace](gap/events.log) shows Play requested while sentence 3 was synthesizing, sentence 1 queued from cache and first output submitted 179 ms later. No early cached sentence-2 event appeared; after the voice lock was acquired, normal synthesis resumed at the gap. The reader displayed both the [incomplete-highlighting warning and “Waiting for audio while preparing”](gap/transition-02.png), then [advanced to sentence 3](gap/transition-04.png). The crash buffer was empty.
+
+This checks one fallback and demonstrates a visible preparation stall; it does not measure audible timing or establish natural sentence transitions. The feature remains opt-in. `run.py` uses `NARRATOR_HANDOFF_VARIANT=gap` and `NARRATOR_HANDOFF_APK` pointing to the diagnostic APK identified in the [early-output report](../emulator-leokani-early-prefix/README.md).

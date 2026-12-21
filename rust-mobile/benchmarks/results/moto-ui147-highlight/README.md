@@ -1,0 +1,5 @@
+# Moto synthetic word-highlight observations
+
+On 2026-11-11, the Moto G 5G 2025 ran the UI147 diagnostic build (APK SHA-256 `4abeaa73538e7f784598a6c0a1b7a8a13a555e5845b9dddae9d305fcf9172446`) with Leokani on the hash-bound three-chapter synthetic fixture. The controller completed and reported zero pre-drain underruns. A bounded capture recorded 12 asynchronous screenshots and 27 UI state observations. Validation against `highlight-expected-with-titles-v3.json` accepted 12 distinct source words out of 16 expected; capture stopped at its limit, so this is not a complete coverage measurement.
+
+The earlier v2 expectation omitted spoken synthetic titles `Chapter 2.` and `Chapter 3.`, causing a misleading mismatch. The v3 expectation adds their independently documented byte ranges from `rust-mobile/prototypes/epub102-fixture-check/parser-output.json`; the old expectation and raw capture are preserved. Screenshots are requested after events and are not synchronized with them. This verifies neither physical presentation timing nor acoustic word boundaries, and UI147 predates the web-aligned palette. The normal app was restored after the diagnostic.

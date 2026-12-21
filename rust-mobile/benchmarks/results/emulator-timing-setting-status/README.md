@@ -1,0 +1,9 @@
+# Word-timing setting status
+
+With Sky selected and precise timing disabled, the previous Android code reported that Phonon highlighted sentences only. The setting now reports Sky or Phonon for an explicit choice, both for Auto, and explains that Leokani uses its own timings. These are descriptions of the selected mode, not a claim of measured timing accuracy.
+
+The first updated build displayed the corrected Sky message, but the [initial accessibility test](inaccessible-status.txt) could not find it even though it was visible in [the capture](inaccessible-status.png). Reader status text is now exposed as an accessibility label; the recovery controls remain separate actions. The [final test](test-result.txt) exercised Sky, Phonon, Auto and Leokani in Settings and checked their timing-off messages through the accessibility tree. A separate [offline recovery test](../emulator-status-recovery-current/test-result.txt) confirmed that a covered timing-download action was ignored and the visible action started the recovery flow when the timing model was absent. Both crash buffers were empty.
+
+These tests ran on a silent disposable Android 15 x86-64 emulator with ARM translation. The final APK (`945db11d14b6a32ceb266263321c9430f485040f1889a93d3d22cf77bb12d4a5`) passed the Android release and no-default-feature checks, staged asset checks and v2 signature verification. The tests do not verify successful download, live playback timing, spoken TalkBack announcements, actual word accuracy, all recovery races or the disconnected Moto.
+
+The [runner](run.py) uses a private ADB server and disposable AVD. It needs the JAR built from [TimingStatusTest.java](TimingStatusTest.java) and the existing legacy test shim. The recovery test has its own [runner](../emulator-status-recovery-current/run.py), which requires the local Sky fixture and recovery JAR.

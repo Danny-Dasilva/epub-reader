@@ -1,0 +1,9 @@
+# Short-stream threshold clamp: host-only control
+
+Android's [`setStartThresholdInFrames`](https://developer.android.com/reference/android/media/AudioTrack#setStartThresholdInFrames(int)) returns the actual threshold; the application currently passes the setter through an `IntConsumer`, so it does not inspect that return. A platform returning a threshold larger than the short stream's queued frame count is possible under the public contract, but has **not** been observed on a physical device here.
+
+`AudioShortStreamStartTest` now simulates a 1,000-frame stream whose 12,000-frame threshold remains unchanged after the requested reduction. The helper considers its attempt handled, but the real `AudioDrainGate` does not report success with a zero playback head: under an accelerated fake clock it reaches the existing 120-second stall watchdog and cleans up. A separate simulated stale-zero-head case advances on a later poll and completes normally. Both tests passed on the host; no `AudioTrack`, actual waiting, speech or phone was involved.
+
+No production behavior changed. In particular, this does not add an early failure based on a single zero-head sample, which could discard audio if playback starts later. A clamping route can still delay the visible error until the watchdog; resolving that without cutting off audio requires device evidence or a stronger presentation signal. The [API 35 emulator test](android-short-stream-2026-11-09/README.md) previously accepted the requested 1,000-frame threshold, so it does not reproduce this conditional case.
+
+From `rust-mobile/apps/android`, compile `AudioShortStreamStart.java`, `AudioStallWatchdog.java`, `AudioDrainGate.java` and `AudioShortStreamStartTest.java` to a temporary directory with `javac`, then run `dev.gpui.mobile.AudioShortStreamStartTest` from that directory.

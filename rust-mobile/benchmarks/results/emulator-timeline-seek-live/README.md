@@ -1,0 +1,5 @@
+# Seek during speech preparation
+
+The standard debug APK (SHA-256 `4f51df8673498f605bb6dbf54018e5a9ebb7735f7fe51c3b6166d60a98e73515`) ran on a disposable silent Android 15 x86-64 emulator with ARM translation and local Phonon assets. With the [three-sentence fixture](book.json), [the UI Automator test](TimelineSeekLiveTest.java) started playback, observed sentence 1 preparing speech, then set the accessible chapter slider to sentence 3. The new summary reported 67% and sentence 3 preparing, with no sentence 1 preparation in that sample. The [test output](test-result.txt) passed and the crash buffer was empty. The emulator was stopped.
+
+An [initial attempt](first-attempt.txt) using very short sentences did not observe the preparation state before playback finished. The passing run used longer sentences and opened the test sooner. This is a single observed seek, not an exhaustive race test, an audible continuity check, a drag gesture test, spoken TalkBack, or a physical-device result. The percentage reflects position, not proof that the first two sentences were heard.

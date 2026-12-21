@@ -1,0 +1,7 @@
+# Auto-selected Phonon chapter preparation
+
+Changing generation speed now preserves a stopped Auto preloader once it has resolved to Phonon. A pending alignment handoff also treats the already-resolved Phonon preparation as independent of generation speed. If Auto has not resolved yet, the existing conservative invalidation behavior remains. The timeline's accessible summary now includes the same prepared, retained and loading status displayed on screen.
+
+A disposable silent Android 15 x86_64 emulator with ARM translation ran the standard APK `74bdeb6ca45b1b9ee2efd44a4b5bb578e727dacc60e238c42e1628c9e4aaaae3`, a synthetic three-sentence chapter, and Phonon as the only installed voice. The first accessibility test attempted to read the visible retained count as a text node and failed because that status was not exposed; the updated timeline summary exposes it. In the [passing rerun](test-result.txt), the [test](AutoPhononPreloadTest.java) observed one retained sentence, changed generation speed from 1.05× to 1×, observed two retained sentences, and started the session. The optional word-timing model was not installed. The crash buffer was empty; the APK passed staged asset, archive and signature checks, and two generation-speed policy tests passed.
+
+This covers one preparation timing on a silent emulator. It does not prove reuse of a specific PCM buffer, a simultaneous alignment-handoff race, actual audio continuity, Auto with multiple voices, spoken TalkBack, or physical-device performance. The emulator and its private ADB server were stopped.

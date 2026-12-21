@@ -1,0 +1,9 @@
+{
+  "name": "Narrator Reader",
+  "short_name": "Narrator",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#171a1c",
+  "theme_color": "#171a1c"
+}

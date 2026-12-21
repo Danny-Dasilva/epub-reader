@@ -1,0 +1,9 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application>
+    <!-- Debug APK only. Shell's DUMP permission gates the measurement control. -->
+    <receiver android:name="dev.gpui.mobile.NarratorBenchmark"
+        android:exported="true" android:permission="android.permission.DUMP">
+      <intent-filter><action android:name="app.narrator.reader.BENCHMARK"/></intent-filter>
+    </receiver>
+  </application>
+</manifest>

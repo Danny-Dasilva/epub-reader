@@ -1,0 +1,7 @@
+# Streaming preparation and queue status
+
+A streamed sentence can have audio entering the handoff while the rest is still being generated. The Android queue state now keeps that sentence marked as preparing during a blocked chunk handoff and clears the status when generation finishes. An error clears preparation before the error itself can block behind buffered audio; existing queued audio remains counted. The complete-sentence handoff still marks generation complete when registered.
+
+The Android host timeline suite passed 53 tests, including a controlled blocked-handoff state transition and error cleanup while audio is queued. The default Android release build and a no-default-features release check passed; the debug-signed APK passed signature and staged-asset checks. APK SHA-256: `482cb28cb82ab213d12f3940644420208731366a36bb305e0f890127d1019ce2`.
+
+The [emulator run](test-result.txt) uses a 24-sentence synthetic book and the final APK to check displayed preparation, queued counts, accessibility seek, and post-seek progress. The emulator is silent and uses x86-64 ARM translation; it does not independently audit the queue, reproduce a blocked streaming handoff or an error, establish sound quality or word timing, or validate a physical phone. The Moto was absent from ADB. `run.py` stages the existing `../emulator-submitted-prefix` fixture and uses `/tmp/narrator-queue-current/test.jar` as described in `../emulator-latest-live-queue/README.md`.

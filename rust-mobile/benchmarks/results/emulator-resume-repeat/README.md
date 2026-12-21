@@ -1,0 +1,7 @@
+# Repeated early Resume investigation
+
+A temporary diagnostic build ran on a silent Android 15 x86-64 emulator with ARM translation and a local Phonon voice. In the [first attempt](first-attempt.txt), the test sent Resume immediately after requesting that settings close; Android reported the accessibility action accepted, but the [trace](first-attempt-events.log) contains no corresponding reader toggle. The failure does not establish whether the settings overlay or a stale accessibility node caused the lost action.
+
+The [revised test](ResumeRepeatTest.java) waited for the settings scroll node to leave the accessibility tree before sending Resume. Five pause, timing-change and Resume cycles then retained the playing control for three seconds each; see [test output](test-result.txt) and [events](events.log). Some requests were still waiting for their workers when the next pause arrived, so this test is not evidence of audio progression in all five cycles. The crash buffer was empty. A separate [progression test](../emulator-deferred-progress-trace/README.md) observed a single resumed session advance to the next sentence.
+
+The test supports waiting for the settings transition when exercising accessibility actions, but the immediate action loss remains unexplained. Temporary tracing was removed; acoustic output, TalkBack, physical-device interaction and repeated actual audio progression remain unverified.

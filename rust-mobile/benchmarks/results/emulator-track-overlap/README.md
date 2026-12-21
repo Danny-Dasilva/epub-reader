@@ -1,0 +1,7 @@
+# Chapter track: streaming and queued audio overlap
+
+A streamed sentence can be actively generating while an earlier chunk of that same sentence is queued or already sent to the player. Android and Rust-backed web tracks now paint that sentence as preparing until generation completes; their queued counts continue to include the already queued audio. Current, passed, aligned and retained states retain their existing higher priorities.
+
+The 53-test Android host timeline suite includes a blocked-handoff scenario with the same sentence in preparing, queued and sent-ahead state, checks its painted state and queue count, and verifies it becomes queued when generation completes. A mocked web browser held a sentence after its first PCM chunk and observed both the preparing label and track color; web timeline, preloader and service-worker tests passed. The web shell cache is v90, and browser voice-cache migration passed.
+
+The normal Android release and debug-signed package built, and the APK passed signature and staged-asset checks. SHA-256: `5d5bf441a08cc65edf27016d430f230bc27b54667e87819d4447c1c7550dfb1c`. The [emulator regression](test-result.txt) exercises ordinary live queue counts and seek, not the exact streaming-overlap condition. It uses silent translated Android 15 and the 24-sentence synthetic fixture; it does not establish real-device performance, sound quality or word-boundary accuracy. The Moto was absent from ADB. `run.py` stages the existing fixture and test jar as described in `../emulator-latest-live-queue/README.md`.

@@ -1,0 +1,19 @@
+[package]
+name = "wasm-normalize-probe"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ptts = "=0.6.0"
+unicode-segmentation = "1.12"
+unicode_categories = "0.1.1"
+serde_json = "1"
+wasm-bindgen = "=0.2.129"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.3", features = ["wasm_js"] }

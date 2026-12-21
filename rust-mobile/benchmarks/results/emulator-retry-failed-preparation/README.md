@@ -1,0 +1,9 @@
+# Retry failed chapter preparation
+
+When stopped preparation has failed at or after the selected sentence, Android now offers **Retry failed preparation**. It replans from the selection using the existing bounded preloader and retained cache; failures behind the selection are left alone. It does not promise an unsupported sentence will become synthesizable. The action checks the book, chapter, selected sentence, open panels and worker identity again when invoked.
+
+The 59-test host timeline/preloader suite passed, including scheduler replan and retry eligibility checks. The normal Android ARM64 release and debug APK built, and staged asset and v2 signature checks passed. APK SHA-256: `9615e8ddc9d55f1a66721a72db594170a3497148cb68baf4b27997aba2022df8`.
+
+On a disposable silent Android 15 x86-64 emulator with ARM translation, a synthetic 600-word sentence exceeded the Leokani preloader limit. The [capture](preparation.png) shows one not prepared and the retry control. The [accessibility test](test-result.txt) activated it and still found the failure visible afterward; the crash buffer was empty. This verifies the visible action and persistent failure state, not that the worker's second attempt was independently observed or that retry can recover every error. Touch, spoken TalkBack, playback and physical Moto behavior remain unverified.
+
+An [initial attempt](initial-supported-text.txt) used an older Chinese fixture; the current engine retained it with sentence-level timing fallback instead of reporting an unavailable sentence, so that attempt did not exercise retry. [run.py](run.py) constructs the oversized fixture, uses a private ADB server and disposable AVD, and expects `/tmp/narrator-retry-failed/RetryFailedTest.jar` built from [the test](RetryFailedTest.java) and the existing legacy runner shim with SDK 36 `javac` and `d8`.

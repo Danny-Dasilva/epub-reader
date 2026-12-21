@@ -1,0 +1,7 @@
+# Android cache-full visibility
+
+A temporary diagnostic APK with both memory and disk preload budgets limited to 256 KiB was run on a disposable silent Android 15 x86-64 emulator with ARM translation, at 320 × 640 pixels and font scale 1.75. The synthetic Sky fixture had three sentences and word timing disabled. This intentionally small budget tests the capacity transition quickly; it is not the normal app's cache size.
+
+The [accessibility check](test-result.txt) observed two sentences prepared, one still to prepare, and the full guidance: `temporary audio cache full; play or move forward to prepare more`. The [screen capture](after-test.png) visibly showed `1 to prepare` and `Audio cache full`; its crash buffer was empty. The test exercises the recently pinned stopped-preparation state under a real diagnostic capacity transition, complementing its host tests. It does not establish full-size cache behavior, resumption, audible continuity, TalkBack speech, physical-device performance or all error states.
+
+The diagnostic APK SHA-256 was `49254dd7c56c781580b381863bada3cb55e949c17db6f636feae7855743d46c2`. The normal APK was restored after the diagnostic build with SHA-256 `8de55488bc14e8169ec0d82ab595f3bc94fedac5f33103a7b9af931a70675c70`; it was not installed on the Moto. The temporary APK and test JAR are removed after the run. The scripts in this directory build the diagnostic variant and use a private emulator; the test JAR is built by the timeline description test instructions.

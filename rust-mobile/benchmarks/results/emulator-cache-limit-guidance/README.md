@@ -1,0 +1,9 @@
+# Temporary chapter audio cache guidance
+
+When stopped chapter preparation reaches its bounded cache limit, the timeline now says that the **temporary audio cache** is full and that playback or moving forward can prepare more. This distinguishes the cache limit from a device-storage error while keeping the waiting count visible. The same text is included in the chapter-statistics accessibility description.
+
+A diagnostic APK (`1b36737366f8b6b1024c4cb23b0435d5d46720afdf48b5aec0bd903305b3f9f6`) used deliberately small 256 KiB memory and disk cache budgets with local Leokani on a silent Android 15 x86-64 emulator with ARM translation. The [test](test-result.txt) observed 3/24 prepared, 21 still to prepare, and the new guidance; the [capture](preparation.png) shows the compact layout. It then selected Next sentence while stopped and observed 4/24 prepared. The [trace](preload-trace.txt) shows the previously blocked sentence retrying and being retained. The crash buffer was empty.
+
+A separate [normal APK test](../emulator-cache-guidance-normal/test-result.txt) observed live queue statistics and a successful chapter seek; its crash buffer was empty. The normal APK (`b9d135f6a276959cacff12244b0d47397f0a36726a44d04e1ebaa39f2be7ca6a`) passed the Android release and no-default-feature checks, packaged asset checks, and v2 signature verification. The diagnostic limits are not the normal limits. These tests do not establish behavior under actual device-storage pressure, physical touch, spoken TalkBack, audible playback, all cache races, or Moto performance.
+
+The [runner](run.py) uses a private ADB server and disposable AVD. It requires local Leokani/eSpeak assets, a diagnostic APK rebuilt with `diagnostic-small-preload-disk,diagnostic-preload-retry`, and a JAR built from [CacheLimitTest.java](CacheLimitTest.java) and the existing legacy test shim. Diagnostic artifacts in `/tmp` are disposable.

@@ -1,0 +1,7 @@
+# Search page query reset and bounded scanning
+
+After the first search calculates the complete match count, forward and intermediate-page requests reuse that count only when the completed query is unchanged. The immutable index stops searching once it has collected the requested page. Returning to the first page performs a fresh count. Results are still fenced by the request epoch, book identity and query, and cancelled work does not return a partial page.
+
+A silent Android 35 x86_64 emulator with ARM translation used the [120-match fixture](../emulator-search-result-pages/book.json). On page two, changing `re` to `rez` showed [no matches](changed-query.png); deleting the extra character returned to [page one](restored-query.png), and Next showed [page two](page2-again.png). The sampled crash buffer was empty. A separate [cross-chapter test](../emulator-search-cross-chapter/README.md) selected a later result in chapter 2.
+
+Nine reader-search tests passed, including a 10,000-match case that verifies a page can complete without scanning the remainder and that cancellation during a page returns no result. The normal Android build and APK asset, ZIP and signature checks passed. APK SHA-256 `890a3376e48c054857a11decd2edfd3f7ff96726b7c75d767ec7ef2b61072c35` was installed without clearing data on the idle Moto, and its installed hash matched. The phone was not launched. This is not a physical-device performance measurement, audio test, or accessibility test.

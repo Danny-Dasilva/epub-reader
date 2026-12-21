@@ -1,0 +1,7 @@
+# Manual scrolling during Leokani playback
+
+On emulator-5580, the [synthetic long-paragraph EPUB](../android-word-follow-2026-11-09/fixture.epub) was opened with saved progress at its “Golden” sentence and Leokani selected. The [before-swipe capture](before-swipe.png) shows “Playing.” and an active word highlight. A manual downward swipe in the text during that playback moved the view back toward the beginning and changed the control to “Follow” ([immediately after](after-swipe.png), [later capture](still-off.png)). The scroll continued to settle from the gesture; the later view remained near the beginning while the player still reported playback.
+
+Tapping “Follow” subsequently moved the view to a highlighted word in the later “Nimble” sentence ([capture](resumed.png)), providing evidence that playback had progressed while following was off and that follow could be re-enabled. This is a single synthetic emulator smoke test. It does not establish physical-phone gesture behavior, audible speech, acoustic timing or scroll smoothness.
+
+The installed APK and local build SHA-256 were both `5541aa6bdec6cda50b869a0fba02b7e475464ca187c961096ec68afe1d4a1b92`. The fixture SHA-256 was `bf678dd29bcd1878a74038595d7b56ff65f884c1a1008129c4d5afa8c20e7770`. The original library JSON and settings XML were restored and compared byte-for-byte, the temporary EPUB was removed, and the library books list was checked against its backup before relaunching the app.

@@ -1,0 +1,9 @@
+# Reading-position save failure and retry
+
+Android previously updated the on-screen progress preview but ignored a failed asynchronous library write. It now keeps a per-book warning visible in the reader or library until a current save succeeds, and offers an explicit retry while that book is open. Write results are checked against the latest per-book revision so a superseded success or failure cannot clear or replace a newer state. Removing a book clears its warning and invalidates older pending save results. This does not prevent data loss if the app is closed before storage is repaired and a retry succeeds.
+
+A disposable Android 15 x86-64 translated emulator replaced the fixture's library index path with a directory to make atomic replacement fail, selected a sentence, and paused playback. The [failure capture](candidate/failed-save.png) shows the warning and retry while paused; UI Automator found the retry control. After restoring the index path, the script tapped retry. The [next capture](candidate/retried-save.png) shows the warning cleared with playback still paused, and the saved index recorded sentence 2 (zero-based index 1). The crash buffer was empty. This is one injected filesystem failure; it does not test full storage, process termination, competing saves, book removal, spoken TalkBack or physical devices.
+
+The Android release library and debug-signed APK built, and staged-asset and v2-signature checks passed. APK SHA-256 `594f5b1334f0eac936c5d443c07a877bcd14946370f59ff69b72b8cd96de4685`. The reader-library suite passed 29 tests, with one browser-backup integration test ignored. The Moto was not connected. Shared Rust target size was 3.9 GiB.
+
+Reproduce with `python3 rust-mobile/benchmarks/results/emulator-progress-save-failure/run.py`, using the staged local Android SDK, voice assets and APK. The script creates and removes a private emulator and its fixture; do not apply the injected failure to a personal library.

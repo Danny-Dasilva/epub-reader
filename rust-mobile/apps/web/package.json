@@ -1,0 +1,8 @@
+{
+  "name": "narrator-web-prototype",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "phonon-tts": "0.6.0"
+  }
+}

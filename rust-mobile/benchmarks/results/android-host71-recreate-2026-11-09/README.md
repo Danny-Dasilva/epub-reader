@@ -1,0 +1,9 @@
+# Current isolated host: active-service recreation attempt
+
+A freshly built actor63 prototype APK (SHA-256 `59025e165ba331a890776596c8e70a2a5d9439f3e76d04bb9d04717a14f73175`) opened the synthetic book and showed Pause after a foreground Phonon playback service started, in a private API 35 x86-64 emulator using ARM64 translation and disabled audio. The installed APK, synthetic book and four Phonon model files were checked against host hashes. The [reader](reader.png), [playback screen](play-before.png), [service dump](service-before.txt), [media dump](media-before.txt) and [emulator log](emulator.log) are retained. No alignment model was installed.
+
+The emulator process exited before the forced Activity recreation command; its log included `bad_function_call was thrown in -fno-exceptions mode`. That does not establish a prototype relaunch success or failure. The private AVD, ADB server and display were cleaned by the runner after the process exit. The real 1.5 GiB preboot and 1 GiB postboot storage allocations succeeded. A separate [host-GPU retry](../android-host71-recreate-retry-2026-11-09/) failed to boot and produced no app evidence.
+
+The offline locked ARM64 release build and APK asset verification passed. [Selected source hashes](sources-before.sha256) matched before and after compilation and the test, but are not a hermetic dependency or toolchain record. The [runner](run.py) records ports, provisioning and intended operations. Its fixed screenshot gates and coordinates apply only to the specified emulator. The tested APK is an isolated prototype, not a production replacement. The earlier [active-service smoke](../android-host63-actor-playback-recreate-2026-11-09/README.md) used an older build.
+
+GPU presentation retirement, failure handling, IME ordering, real-device behavior and the production NativeActivity relaunch failure remain unresolved. This attempt has audio disabled and cannot demonstrate audible continuity or word accuracy.

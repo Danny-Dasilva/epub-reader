@@ -1,0 +1,7 @@
+# Android Play target lookup
+
+When Play is pressed, the Android UI previously constructed a `SpeechCursor` to find the first two sentence indexes for preload handoff. Cursor construction computes a joined-text byte offset by walking earlier sentences. The UI now obtains those indexes directly within the chapter, retaining the cursor's duplicate-title and chapter-boundary rules. Actual synthesis still constructs its cursor on the playback worker, where source offsets are needed.
+
+All 66 shared EPUB tests passed, including comparisons between the direct first/second targets and the cursor across duplicate-title, non-linear and boundary cases. The default Android release build, no-default-features check, APK signature and staged-asset checks passed. APK SHA-256: `f7aba3c2f8f47f383cafd6a7346dd6a447dddf313bfa85aa105024eb6209d26f`.
+
+A disposable silent Android 15 x86-64 emulator with ARM translation ran local Leokani and the 24-sentence fixture. The [live queue test](test-result.txt) observed prepared and queued audio, performed an accessibility seek and saw progress afterward. The crash buffer was empty. This verifies a normal playback path, not the optimized path's physical-phone latency, audible output, all preload-handoff cases, or word-boundary accuracy. In particular, compiler optimization might already remove some of the unused offset work; no speedup is claimed without a device measurement. The Moto was absent from ADB. `run.py` uses the existing fixture and test jar described in `../emulator-latest-live-queue/README.md`.

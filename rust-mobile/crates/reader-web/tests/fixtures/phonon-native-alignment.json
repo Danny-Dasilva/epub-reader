@@ -1,0 +1,47 @@
+{
+  "text": "The lighthouse shines brightly.",
+  "sample_rate": 24000,
+  "samples": 53760,
+  "ranges": [
+    {
+      "samples": [
+        4320,
+        6240
+      ],
+      "source": [
+        0,
+        3
+      ]
+    },
+    {
+      "samples": [
+        7200,
+        16320
+      ],
+      "source": [
+        4,
+        14
+      ]
+    },
+    {
+      "samples": [
+        17760,
+        24960
+      ],
+      "source": [
+        15,
+        21
+      ]
+    },
+    {
+      "samples": [
+        26880,
+        36000
+      ],
+      "source": [
+        22,
+        30
+      ]
+    }
+  ]
+}

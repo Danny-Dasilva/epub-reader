@@ -1,0 +1,12 @@
+[package]
+name = "reader-search-benchmark"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+reader-epub = { path = "../../crates/reader-epub" }
+reader-search = { path = "../../crates/reader-search" }
+serde_json = "1"

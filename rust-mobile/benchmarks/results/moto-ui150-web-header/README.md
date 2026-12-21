@@ -1,0 +1,7 @@
+# Moto web-style reader check
+
+On 2026-11-11, UI150 (APK SHA-256 `947f08e790062848b21286448ea28fd2bbb80924817e07680318874b3d176d2a`) ran the synthetic lighthouse EPUB with Leokani on the Moto G 5G 2025. The reader uses the web's near-black and purple palette, Crimson Pro reading face and DM Sans interface face, with brighter secondary text for contrast. `reader.png` shows the reader after playback. Contrast checks pass for the dark, light and sepia palettes, including active word backgrounds and timeline states.
+
+The synthetic benchmark completed with first PCM 204.77 ms after synthesis began and a zero pre-drain underrun delta; this does not establish audible continuity or acoustic timing accuracy. From the relocated Search control, entering `sea` with the on-screen keyboard returned the expected sentence; selecting it moved the reader to sentence 3 of 4 (`search-navigation.png`). The relocated Settings, Chapters and Books controls opened their respective views. Keyboard input injected with `adb input text` did not populate the field, while the on-screen keyboard did; physical keyboard behavior needs separate investigation.
+
+This is a narrow interaction check, not full parity or a complete visual review. The web player and settings remain arranged differently, chapter preload is still experimental and voice-limited, and accessibility, sentence transitions and acoustic word timing remain unverified. No user book was used. The standard UI150 APK remains installed with app data preserved.

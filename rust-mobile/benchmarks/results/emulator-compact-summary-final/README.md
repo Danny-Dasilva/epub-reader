@@ -1,0 +1,7 @@
+# Compact timeline summary
+
+The Android timeline now places chapter percentage in the pinned sentence row and combines preparation and estimated remaining time into one status row. While Details is open on a compact viewport, the status/statistics viewport has a smaller height limit, leaving more space for reading; its contents remain scrollable.
+
+A disposable silent Android 15 emulator at 320×640 dp ran the standard APK (SHA-256 `ac3fd9760fd068b087df05d49765690c67391c6c42f623f0d134e28fdceb7af3`). With no voice installed, the [collapsed screen](settled.png) showed progress, sentence position, preparation, a rough remaining estimate and the installation warning. Opening Details left two lines of reading visible in the [expanded screen](details.png); the [scrolled screen](scrolled.png) shows additional statistics with the timeline and player still visible. The crash buffer was empty. A previous build with the same summary and a taller details panel sought from sentence 1 to sentence 9; that build's screenshot is in `../emulator-compact-summary/seek.png`.
+
+Thirty timeline/queue host tests and six seek-mapping tests passed. The final APK passed asset, ZIP and signature checks. A separate attempt to locate the toggle with the generic `uiautomator dump` did not expose the app's virtual accessibility nodes in that run; it did not verify the toggle's accessibility. This test does not establish TalkBack behavior, live queue transitions, audio or physical-device performance.

@@ -1,0 +1,7 @@
+# Completed chapter marker and drag preview
+
+The current debug APK (`c653f72dacbdf12e078614f0de6658c4312dfc0556ec88feb6e492efd8697939`) ran on a disposable silent Android 15 x86-64 emulator with ARM translation and a 320×640 dp screen. A synthetic book restored sentence 6 of 24 as completed. Opening the book without autoplay displayed 25% and a marker at the quarter-chapter boundary; the [capture](completed.png) and scripted pixel checks show that the marker did not jump to the far right.
+
+In a separate synthetic gesture, successive move events at x=100, 140, 180 and 230 showed seek previews for sentences 8, 11, 14 and 19 respectively. The final [preview](preview-230.png) displays the marker centered on sentence 19. One earlier injection sent a single large move and showed sentence 24 instead ([capture](preview.png)); the difference has not been explained, so this is not proof of reliable touch-drag behavior. The script's new final-preview pixel assertion was checked separately on the captured image after the run, but the edited script has not been rerun with that assertion.
+
+Reproduce with `python3 rust-mobile/benchmarks/results/emulator-completed-marker-current/run.py` and the staged SDK and model assets. The script creates its own fixture, ADB server and AVD and removes the AVD afterward. The test covers one screen size and synthetic input, not physical touch, spoken TalkBack, audio, or the disconnected Moto.

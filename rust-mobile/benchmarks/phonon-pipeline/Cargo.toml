@@ -1,0 +1,11 @@
+[package]
+name = "phonon-pipeline-study"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+reader-tts = { path = "../../crates/reader-tts" }
+reader-align = { path = "../../crates/reader-align" }
+serde_json = "1"

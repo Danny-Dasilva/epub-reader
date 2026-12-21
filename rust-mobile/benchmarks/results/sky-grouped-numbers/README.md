@@ -1,0 +1,7 @@
+# Sky grouped-number speech and timing
+
+Sky's shared frontend previously treated commas in English grouped integers as punctuation. For example, `1,234` was passed to eSpeak as separate `1` and `234` clauses rather than as `1234`. The frontend now removes grouping commas from complete standalone integers with one to three comma groups before speech generation. It leaves ambiguous formats, decimals, signed values, suffixes, malformed grouping and longer grouped values unchanged. The displayed source text remains unchanged.
+
+The transcript mapper considers one-comma integers through 999,999 and maps all spoken words to the original source range, including the comma. Candidate and complete-utterance pronunciation checks remain mandatory; unverified readings fall back to sentence highlighting. In a small host sample, `1,000`, `1,001`, `1,234`, `12,345`, `100,000` and `999,999` were accepted; `1,011` was rejected by the conservative pronunciation check. Multi-comma integers can be normalized for speech within the bound but do not yet receive this word mapping.
+
+For `She counted 1,234 stars.`, the host eSpeak output matched the ungrouped spelling and real Sky generated 93,696 PCM samples with the same SHA-256 for both inputs: `410605e08b66b6c05db4868ede35f841948408fed966ac61152204dec95e59fa`. The unsigned CTC model returned a single [merged source interval](alignment.txt) for `1,234`. Twenty-four Sky unit tests passed. These checks do not independently annotate speech, establish naturalness or measure timing accuracy.

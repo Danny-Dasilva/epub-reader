@@ -1,0 +1,590 @@
+[
+  {
+    "text": "The old lighthouse stood at the edge of the bay",
+    "phonemes": "ðɪ ˈOld lˈIthWs stˈʊd æt ðɪ ˈɛʤ ʌvðə bˈA",
+    "forms": [
+      "ðɪ",
+      "ˈOld",
+      "lˈIthWs",
+      "stˈʊd",
+      "æt",
+      "ðɪ",
+      "ˈɛʤ",
+      "ʌv",
+      "ðə",
+      "bˈA"
+    ],
+    "joins": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  {
+    "text": "Hello there",
+    "phonemes": "həlˈO ðˈɛɹ",
+    "forms": [
+      "həlˈO",
+      "ðˈɛɹ"
+    ],
+    "joins": [
+      false,
+      false
+    ]
+  },
+  {
+    "text": "The wind is cold",
+    "phonemes": "ðə wˈɪnd ɪz kˈOld",
+    "forms": [
+      "ðə",
+      "wˈɪnd",
+      "ɪz",
+      "kˈOld"
+    ],
+    "joins": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  {
+    "text": "I will read the book tomorrow",
+    "phonemes": "I wɪl ɹˈid ðə bˈʊk təmˈɑɹO",
+    "forms": [
+      "I",
+      "wɪl",
+      "ɹˈid",
+      "ðə",
+      "bˈʊk",
+      "təmˈɑɹO"
+    ],
+    "joins": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  {
+    "text": "She opened the door and looked outside",
+    "phonemes": "ʃi ˈOpənd ðə dˈɔɹ ænd lˈʊkt WtsˈId",
+    "forms": [
+      "ʃi",
+      "ˈOpənd",
+      "ðə",
+      "dˈɔɹ",
+      "ænd",
+      "lˈʊkt",
+      "WtsˈId"
+    ],
+    "joins": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  {
+    "text": "We walked through the garden together",
+    "phonemes": "wi wˈɔkt θɹu ðə ɡˈɑɹdən təɡˈɛðəɹ",
+    "forms": [
+      "wi",
+      "wˈɔkt",
+      "θɹu",
+      "ðə",
+      "ɡˈɑɹdən",
+      "təɡˈɛðəɹ"
+    ],
+    "joins": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  {
+    "text": "This is a simple sentence",
+    "phonemes": "ðɪs ɪz ə sˈɪmpᵊl sˈɛntəns",
+    "forms": [
+      "ðɪs",
+      "ɪz",
+      "ə",
+      "sˈɪmpᵊl",
+      "sˈɛntəns"
+    ],
+    "joins": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  {
+    "text": "The story begins on a quiet morning",
+    "phonemes": "ðə stˈɔɹi bɪɡˈɪnz ˌɔn ə kwˈIət mˈɔɹnɪŋ",
+    "forms": [
+      "ðə",
+      "stˈɔɹi",
+      "bɪɡˈɪnz",
+      "ˌɔn",
+      "ə",
+      "kwˈIət",
+      "mˈɔɹnɪŋ"
+    ],
+    "joins": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  {
+    "text": "He thought about the words she had spoken",
+    "phonemes": "hi θˈɔt əbˌWt ðə wˈɜɹdz ʃi hæd spˈOkən",
+    "forms": [
+      "hi",
+      "θˈɔt",
+      "əbˌWt",
+      "ðə",
+      "wˈɜɹdz",
+      "ʃi",
+      "hæd",
+      "spˈOkən"
+    ],
+    "joins": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  {
+    "text": "Please turn the page and continue reading",
+    "phonemes": "plˈiz tˈɜɹn ðə pˈAʤ ænd kəntˈɪnju ɹˈidɪŋ",
+    "forms": [
+      "plˈiz",
+      "tˈɜɹn",
+      "ðə",
+      "pˈAʤ",
+      "ænd",
+      "kəntˈɪnju",
+      "ɹˈidɪŋ"
+    ],
+    "joins": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  {
+    "text": "The sun rose above the hills",
+    "phonemes": "ðə sˈʌn ɹˈOz əbˌʌv ðə hˈɪlz",
+    "forms": [
+      "ðə",
+      "sˈʌn",
+      "ɹˈOz",
+      "əbˌʌv",
+      "ðə",
+      "hˈɪlz"
+    ],
+    "joins": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  {
+    "text": "They waited for the sound of the bell",
+    "phonemes": "ðA wˈAɾᵻd fəɹðə sˈWnd ʌvðə bˈɛl",
+    "forms": [
+      "ðA",
+      "wˈAɾᵻd",
+      "fəɹ",
+      "ðə",
+      "sˈWnd",
+      "ʌv",
+      "ðə",
+      "bˈɛl"
+    ],
+    "joins": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  {
+    "text": "A small bird landed on the branch",
+    "phonemes": "ə smˈɔl bˈɜɹd lˈændᵻd ɔnðə bɹˈænʧ",
+    "forms": [
+      "ə",
+      "smˈɔl",
+      "bˈɜɹd",
+      "lˈændᵻd",
+      "ɔn",
+      "ðə",
+      "bɹˈænʧ"
+    ],
+    "joins": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  {
+    "text": "The book was lying on the table",
+    "phonemes": "ðə bˈʊk wʌz lˈIɪŋ ɔnðə tˈAbᵊl",
+    "forms": [
+      "ðə",
+      "bˈʊk",
+      "wʌz",
+      "lˈIɪŋ",
+      "ɔn",
+      "ðə",
+      "tˈAbᵊl"
+    ],
+    "joins": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  {
+    "text": "She said that she would come back",
+    "phonemes": "ʃi sˈɛd ðæt ʃi wʊd kˈʌm bˈæk",
+    "forms": [
+      "ʃi",
+      "sˈɛd",
+      "ðæt",
+      "ʃi",
+      "wʊd",
+      "kˈʌm",
+      "bˈæk"
+    ],
+    "joins": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  {
+    "text": "We have been here for a long time",
+    "phonemes": "wi həvbɪn hˈɪɹ fəɹɹə lˈɔŋ tˈIm",
+    "forms": [
+      "wi",
+      "həv",
+      "bɪn",
+      "hˈɪɹ",
+      "fəɹɹ",
+      "ə",
+      "lˈɔŋ",
+      "tˈIm"
+    ],
+    "joins": [
+      false,
+      true,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  {
+    "text": "I know what you mean",
+    "phonemes": "I nˈO wʌt ju mˈin",
+    "forms": [
+      "I",
+      "nˈO",
+      "wʌt",
+      "ju",
+      "mˈin"
+    ],
+    "joins": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  {
+    "text": "One day he decided to leave",
+    "phonemes": "wˈʌn dˈA hi dᵻsˈIdᵻd tə lˈiv",
+    "forms": [
+      "wˈʌn",
+      "dˈA",
+      "hi",
+      "dᵻsˈIdᵻd",
+      "tə",
+      "lˈiv"
+    ],
+    "joins": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  {
+    "text": "They are waiting for the train",
+    "phonemes": "ðA ɑɹ wˈAɾɪŋ fəɹðə tɹˈAn",
+    "forms": [
+      "ðA",
+      "ɑɹ",
+      "wˈAɾɪŋ",
+      "fəɹ",
+      "ðə",
+      "tɹˈAn"
+    ],
+    "joins": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  {
+    "text": "My friend is coming with us",
+    "phonemes": "mI fɹˈɛnd ɪz kˈʌmɪŋ wɪð ˌʌs",
+    "forms": [
+      "mI",
+      "fɹˈɛnd",
+      "ɪz",
+      "kˈʌmɪŋ",
+      "wɪð",
+      "ˌʌs"
+    ],
+    "joins": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  {
+    "text": "He could not see the other side",
+    "phonemes": "hi kʊd nˌɑt sˈi ðɪ ˈʌðəɹ sˈId",
+    "forms": [
+      "hi",
+      "kʊd",
+      "nˌɑt",
+      "sˈi",
+      "ðɪ",
+      "ˈʌðəɹ",
+      "sˈId"
+    ],
+    "joins": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  {
+    "text": "I am looking at the stars",
+    "phonemes": "Iəm lˈʊkɪŋ æt ðə stˈɑɹz",
+    "forms": [
+      "I",
+      "əm",
+      "lˈʊkɪŋ",
+      "æt",
+      "ðə",
+      "stˈɑɹz"
+    ],
+    "joins": [
+      true,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  {
+    "text": "The keeper took a breath",
+    "phonemes": "ðə kˈipəɹ tˈʊk ə bɹˈɛθ",
+    "forms": [
+      "ðə",
+      "kˈipəɹ",
+      "tˈʊk",
+      "ə",
+      "bɹˈɛθ"
+    ],
+    "joins": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  {
+    "text": "The rain fell softly on the window",
+    "phonemes": "ðə ɹˈAn fˈɛl sˈɔftli ɔnðə wˈɪndO",
+    "forms": [
+      "ðə",
+      "ɹˈAn",
+      "fˈɛl",
+      "sˈɔftli",
+      "ɔn",
+      "ðə",
+      "wˈɪndO"
+    ],
+    "joins": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  {
+    "text": "It was a dark and stormy night",
+    "phonemes": "ɪt wʌzə dˈɑɹk ænd stˈɔɹmi nˈIt",
+    "forms": [
+      "ɪt",
+      "wʌz",
+      "ə",
+      "dˈɑɹk",
+      "ænd",
+      "stˈɔɹmi",
+      "nˈIt"
+    ],
+    "joins": [
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  {
+    "text": "Zorbon found a froglopolis",
+    "phonemes": "zˈɔɹbən fˈWnd ə fɹəɡlˈɑpəliz",
+    "forms": [
+      "zˈɔɹbən",
+      "fˈWnd",
+      "ə",
+      "fɹəɡlˈɑpəliz"
+    ],
+    "joins": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  {
+    "text": "The xylophone played softly",
+    "phonemes": "ðə zˈIləfˌOn plˈAd sˈɔftli",
+    "forms": [
+      "ðə",
+      "zˈIləfˌOn",
+      "plˈAd",
+      "sˈɔftli"
+    ],
+    "joins": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  {
+    "text": "The narrator told a mystery",
+    "phonemes": "ðə nˈæɹAɾəɹ tˈOld ə mˈɪstəɹɹi",
+    "forms": [
+      "ðə",
+      "nˈæɹAɾəɹ",
+      "tˈOld",
+      "ə",
+      "mˈɪstəɹɹi"
+    ],
+    "joins": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  {
+    "text": "This is a supercalifragilistic phrase",
+    "phonemes": "ðɪs ɪz ə sˌupəɹkˌælɪfɹˌæʤɪlˈɪstɪk fɹˈAz",
+    "forms": [
+      "ðɪs",
+      "ɪz",
+      "ə",
+      "sˌupəɹkˌælɪfɹˌæʤɪlˈɪstɪk",
+      "fɹˈAz"
+    ],
+    "joins": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  }
+]

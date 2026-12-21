@@ -1,0 +1,9 @@
+# Web Leokani untimed replay
+
+The web reader now retains complete Leokani PCM generated during playback when word highlighting is off. Untimed Leokani entries have a separate cache key; an aligned request can only use a timed entry and otherwise synthesizes again. An untimed request prefers an existing timed entry, then an untimed one. Entries remain subject to the existing bounded PCM, metadata, cancellation and cache-epoch checks. The reader's seek/recentering check now recognizes an eligible untimed entry when word highlighting is off. The service-worker shell cache is v82.
+
+The [real-model Chromium test](../../../apps/web/test-leokani-untimed-replay.mjs) ran the staged eSpeak WASM and Leokani model with a fake Web Audio output. It observed one untimed synthesis, replayed the cached PCM without a second worker synthesis request, and compared every float sample of the replay to the first scheduled PCM. A later aligned request performed fresh synthesis and retained nonempty model word ranges. The frontend's model-duration ranges are estimates and are not independent acoustic labels.
+
+The prepared-model, cache, preloader, timing, service-worker-cache, aligned-playback, speech-control, Leokani-client, playback-rate and sleep test files passed. The existing real Leokani browser reader and offline-shell checks passed. The reader test additionally retained a fully unmapped phrase with a warning and a partially mapped phrase with the three verified source words and a warning; an older-frontend fallback run also passed. These tests use synthetic inputs and a fake output clock; they do not establish audible speech quality, natural sentence transitions, physical mobile-browser performance or all browser lifecycle behavior.
+
+Reproduce with `BENCH_CHROMIUM_PATH=/path/to/chromium node rust-mobile/apps/web/test-leokani-untimed-replay.mjs` after staging the local Leokani voice. No Android build or device test was performed for this web change.

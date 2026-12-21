@@ -1,0 +1,7 @@
+# Android live playback speed and chapter seek
+
+The normal APK (`2e9e7258518b86bdb5abf13e5321774f09a5bae142c91446ef80ff0148c37ac6`) ran with local Leokani/eSpeak assets and a synthetic 16-sentence chapter on a silent Android 15 x86-64 emulator with ARM translation. The [UI Automator test](test-result.txt) observed sentence 2 before a 1×→2× rate change and sentence 4 afterward; the position stayed at 4 during a two-second pause. After resume it used the chapter slider to select sentence 7, observed its queue/preparation description, and then observed playback advance to sentence 8 while the 2× control remained selected. The [seek](live-rate-seek.png) and [advanced](live-rate-advanced.png) captures show those states; the crash buffer was empty.
+
+An earlier [selection-only run](selection-only/test-result.txt) reached sentence 7 but did not wait for advancement. The final run adds that check. These observations test UI and playback-clock state in one synthetic run; they do not measure audible pitch, gaplessness, latency, acoustic word alignment, actual hardware behavior, touch gestures or spoken TalkBack. Android requests `PlaybackParams` at the chosen speed with pitch set to 1, but this test cannot establish the audible result. The Moto was not connected.
+
+The [runner](run.py) uses a disposable AVD and private ADB server with staged local models. Build the test JAR with [build-test.sh](build-test.sh); the runner expects it at `/tmp/narrator-live-rate-seek.jar`.

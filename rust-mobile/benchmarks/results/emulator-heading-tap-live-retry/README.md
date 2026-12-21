@@ -1,0 +1,7 @@
+# Centered chapter-heading tap and playback
+
+The normal Android APK SHA-256 `dfbccd4f99dcf0f04a3f27bce01b31908ff21acce543b848be61a8bbad023cd6` ran on a disposable Android 15 x86-64 emulator with staged Leokani and eSpeak assets. The [fixture](../emulator-heading-parity/book.json) has a synthetic title followed by a real heading and paragraph. At 360 × 640 and 160 dpi, [the tap test](../../android-timeline-description/HeadingTapTest.java) selected the paragraph (sentence 2), then the centered heading (sentence 1); [UI Automator passed](test-result.txt). The [post-test capture](after-test.png) shows the heading selected, the word “bright” highlighted, and playback running. The crash buffer was empty.
+
+The initial [attempt](../emulator-heading-tap-live/test-result.txt) used the heading's original screen coordinate after playback had changed the status-area height and moved the heading; the second tap missed. The corrected test uses the heading's new coordinate, so it is tied to this viewport and fixture. It does not validate hit testing at other font sizes, during scrolling or on a physical device, nor does the screenshot establish acoustic timing accuracy or audible continuity.
+
+Build with `ANDROID_HOME=/path/to/sdk bash rust-mobile/benchmarks/android-timeline-description/build-heading.sh /tmp/heading-tap.jar`, stage the fixture and voice on a disposable device, and run `adb -s DEVICE_SERIAL shell uiautomator runtest heading-tap.jar -c test.HeadingTapTest` after pushing the jar.

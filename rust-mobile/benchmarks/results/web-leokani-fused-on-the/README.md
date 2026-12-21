@@ -1,0 +1,9 @@
+# Web Leokani fused “on the” mapping
+
+The web eSpeak frontend now recognizes the same narrowly checked `ɔnðə` and vowel-context `ɔnðɪ`/`ɔnði` group as the native frontend. Both source words, whitespace, isolated pronunciations and the following vowel where needed must match. The original phoneme stream is unchanged, and the existing timing mapper still rejects boundaries that cut model tokens. UTF-8 provenance and malformed pronunciations have focused tests.
+
+A headless Chromium run with the actual eSpeak WASM and Leokani model compared v9 to the cached v8 fallback. For the four inputs in [before.json](before.json) and [after.json](after.json), word counts increased 1→3, 0→3, 3→6 and 6→10. The PCM SHA-256 values matched for each pair. The frontend, timing, chunking and service-worker unit tests passed, as did the real WASM reader regression, a v9-failure/v8-fallback run and the offline-shell check. The initial fallback regression used an obsolete expectation that v8 lacked currency support; the expectation was corrected before the passing run.
+
+The shell cache is v95 and the worker requests frontend v9 before falling back through older versions. Offline users with only an older cached frontend retain its earlier mapping coverage until v9 becomes available. This is source mapping and model-timing evidence, not human acoustic validation, natural-transition evaluation or a physical-mobile browser test. The Moto was not connected.
+
+Run `node --test rust-mobile/prototypes/leokani-web-probe/espeak/test-provenance.mjs rust-mobile/apps/web/test-leokani-timing.mjs rust-mobile/apps/web/test-leokani-chunks.mjs rust-mobile/apps/web/test-service-worker-cache.mjs`. The comparison script is `apps/web/test-leokani-fused-browser.mjs`; set `BENCH_CHROMIUM_PATH` and use `LEOKANI_PREVIOUS_FRONTEND` pointing to a saved v8 file for the baseline.

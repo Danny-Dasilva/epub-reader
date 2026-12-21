@@ -1,0 +1,5 @@
+# Experimental cached prefix and chapter timer
+
+A private silent Android 35 x86_64 emulator with ARM translation used the [two-chapter Sky fixture](../emulator-early-all-cached/book.json), local eSpeak and CTC assets and the opt-in diagnostic APK. Both chapters were prepared, then the [chapter-end timer was armed](timer-armed.png). The [trace](events.log) shows both cached sentences queued, the producer closing after the entire remaining narration, and the output entering the chapter fence. The reader [paused at the end of chapter 1](paused.png). The next chapter was admitted after Resume, and the reader then [reached book completion](resumed.png). The sampled crash buffer was empty.
+
+This checks one early-armed timer ordering in a silent emulator. It does not establish acoustic boundary accuracy, rearm and cancellation races, physical-device behavior or other voices. Fifteen host gate tests and 27 queue/timeline tests passed. The standard APK was restored and verified; the experimental path remains off by default.

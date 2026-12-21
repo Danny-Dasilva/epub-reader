@@ -1,0 +1,47 @@
+target/
+/assets/models/
+/assets/android/*
+/models/
+.gradle/
+build/
+local.properties
+jniLibs/
+/apps/android/gradle/app/src/main/assets/espeak-ng-data.zip
+/apps/android/gradle/app/src/main/assets/espeak-ng-data.sha256
+*.wav
+__pycache__/
+*.pyc
+/apps/web/pkg/
+/apps/web/vendor/
+node_modules/
+/models/
+
+/assets/android/*
+
+/apps/android/gradle/app/src/main/assets/espeak-ng-data.zip
+/apps/android/gradle/app/src/main/assets/espeak-ng-data.sha256
+
+# Local experiment snapshots, probes and diagnostic build outputs. They are
+# not part of the port and are kept on disk only.
+/target-*/
+/prototypes/
+/package81-*/
+/trace50-src/
+/.readerfix89-probe/
+/apps/android-*/
+/apps/audio63-diag/
+/apps/web/assets/ctc/
+/apps/android/gradle/.gradle/
+
+# Benchmark raw output (APKs, models, screenshots, logs); keep the write-ups.
+/benchmarks/results/**
+!/benchmarks/results/**/
+!/benchmarks/results/**/*.md
+
+# Download scripts and their pinned checksums are source; the fetched and
+# provisioned assets are not.
+!/assets/android/download-*.sh
+!/assets/android/kale-nano.sha256
+
+# Built probe binary.
+/benchmarks/signalsmith-probe/narrator-signalsmith-probe-*

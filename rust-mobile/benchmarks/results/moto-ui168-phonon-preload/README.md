@@ -1,0 +1,9 @@
+# Experimental Phonon chapter preload on Moto
+
+On 2026-11-11, diagnostic APK SHA-256 `422ad708c9085223b948864b6e998fc9f618c85ddd25bd5be86e810a8ea88a1d` was installed on the Moto G 5G 2025 without clearing data. The optimized Android build, ZIP and signature verification, and 16 KiB ELF-alignment checks passed; the phone uses 4 KiB pages. Two cache-timing tests and four activation/installation tests passed.
+
+After a Leokani benchmark, Phonon was selected while the synthetic lighthouse chapter was stopped, which cleared the prior voice cache (`phonon-settings.png`). The timeline showed three retained and zero waiting (`progress.png`); the fourth indexed sentence is the duplicate heading skipped by narration. Subsequent Phonon playback reported cache hits for all three speakable sentences, with nonempty word ranges (`cache-events.jsonl`). This is one short fixture on one phone, not an acoustic alignment or audio-continuity assessment.
+
+The experimental worker now prepares Phonon using the playback transcript normalization, 24 kHz aligner, and voice/alignment-file cache identities. It retains only validated complete audio with valid word ranges and limits each synthesized candidate to 20 seconds. It does not wait for a busy alignment lock; a rejected or failed item needs a later replan to retry. Already-running model inference and alignment cannot be preempted. Long chapters, memory use, contention, model changes, cancellation, background lifecycle, other speech and devices still need validation; this does not provide persistent full-chapter cache parity and remains opt-in.
+
+After testing, Auto voice, dark theme, 1.25× playback and 1.00× generation were verified, and the non-experimental UI164 APK (SHA-256 `7eeb670dec534bb9ae45af674b1ae3993dc5b7dc63de505f6bf2444f46ce773c`) was reinstalled without clearing data.

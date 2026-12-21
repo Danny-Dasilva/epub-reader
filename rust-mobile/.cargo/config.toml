@@ -1,0 +1,7 @@
+[build]
+# Share artifacts across the native apps in this checkout. Cargo keeps target
+# triples and profiles separate and serializes access to the same target dir.
+target-dir = "target"
+# Re-enable with CARGO_INCREMENTAL=1 when faster local debug rebuilds matter
+# more than disk usage.
+incremental = false

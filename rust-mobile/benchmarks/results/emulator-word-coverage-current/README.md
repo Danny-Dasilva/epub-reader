@@ -1,0 +1,5 @@
+# Current Android word-coverage capture
+
+The normal debug APK (`e1f9e4b0d031da3b947fd8fc5b4661955e23f5316a35dbb377e652d158d2f1ce`) ran with local Leokani and eSpeak assets on a disposable Android 15 x86-64 emulator with ARM translation, a 320×640 dp display and audio disabled. A synthetic chapter alternated “On the table.” and “The number was 3.14159, approximately.” The captured frames show a mark on [On](candidate/frame-01.png), a separate mark on [the](candidate/frame-20.png), and a mark spanning the displayed [3.14159](candidate/frame-09.png); subsequent frames show the next word. The live timeline also shows preparation and queue counts. The sampled crash buffer was empty.
+
+These sparse screen captures verify selected rendered ranges in one synthetic run. They do not measure acoustic synchronization, pronunciation, animation smoothness, sentence continuity or physical-device performance. The audio was disabled and the Moto was not connected. The private AVD and staged emulator data were removed after the run.

@@ -1,0 +1,5 @@
+# Retired build and emulator storage cleanup
+
+After checking for matching running emulator and build processes, the generated userdata overlays from the two synthetic `android-validate104` emulator runs, the retired `wgpu-present-fence` Cargo target, and `gradle/app/build/intermediates` directories under retired prototypes were removed. The old validation logs and benchmark JSON, experiment sources, Gradle outputs and APKs were retained. Reproducing those builds or emulator runs requires recreating the removed generated data.
+
+The three groups occupied approximately 3.2 GiB, 2.4 GiB and 4.0 GiB respectively before cleanup. `du -sh rust-mobile` fell from approximately 46 GiB to 36 GiB; the current Android and shared Rust target caches remain approximately 9.9 GiB and 5.1 GiB. The current standard APK retained SHA-256 `347e70f7c645590ba71e8f8e6f125b444c98465d4784fb1ed45b7ad23a8534bd`, and the two validation benchmark JSON files remain present. This is a point-in-time disk-usage observation; future builds can recreate intermediates.

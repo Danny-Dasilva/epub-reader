@@ -1,0 +1,5 @@
+# Isolated Android multiple-presentation fence test
+
+This diagnostic queues three separately fenced presentations per SurfaceView before waiting for completion. It uses a zero-time wait-any check to record whether all queued presentation fences are still unsignaled at a single call, then waits for every submission and presentation fence before destroying resources. It does not draw pixels, use the reader or wgpu, handle error paths safely, or establish physical-device behavior. Any Vulkan failure terminates only the diagnostic process; that policy is unsuitable for the playback service.
+
+Build `present.c` with the NDK ARM64 compiler and link against `vulkan`, `android`, and `log`, then package the library as `libvkretire.so` using the accompanying isolated Gradle project. The [test report](../../results/android-vulkan-multipresent76-workspace-retry-2026-11-09/README.md) records the APK hash, runner and the observed limits. The original runner targets `/tmp`; the workspace-backed runner requires a fresh scratch directory and a new output directory. Both require unused private ports and real preboot/postboot storage reservations.

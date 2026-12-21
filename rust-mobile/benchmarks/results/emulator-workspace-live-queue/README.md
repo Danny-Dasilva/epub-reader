@@ -1,0 +1,5 @@
+# Current Android live queue and seek
+
+The normal debug APK (`e1f9e4b0d031da3b947fd8fc5b4661955e23f5316a35dbb377e652d158d2f1ce`) ran with local Leokani and eSpeak assets in a disposable Android 15 x86-64 emulator with ARM translation, 320×640 dp display and audio disabled. The test observed 24/24 sentences prepared and 11 fully generated queued or entering the queue, then performed an accessibility seek and observed subsequent progress with updated counts. The crash buffer was empty; see `test-result.txt` and the captures. This samples displayed state and is not an independent audit of every queue entry or a sound-quality test.
+
+The private AVD was placed on the workspace filesystem and removed afterward. Earlier `/tmp` AVD attempts produced Android system-app filesystem sync errors and lost ADB; the filesystem change enabled this sampled run but does not establish the original cause. Physical Moto behavior, spoken TalkBack, audible transitions and acoustic word timing remain unverified.

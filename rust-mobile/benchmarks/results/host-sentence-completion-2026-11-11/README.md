@@ -1,0 +1,7 @@
+# Early played-sentence completion
+
+On 2026-11-11, the default Android app built and packaged with the existing Cargo target and offline Gradle cache. APK SHA-256 `0d56f7dda2a7953184a29245cb4dd1c11c2f05ba601a27e5bb04ec35c5831242` passed ZIP and signature checks and matched the APK installed on the Moto without clearing data. The reader was inactive and another app was in the foreground; it was not launched or exercised on device.
+
+A current sentence can be marked played before the next sentence begins only when synthesis reports a complete sentence, no chunks remain in handoff, no handoff was abandoned, the output has accepted its entire declared frame range and the sampled playback position reaches that range's end. The selected sentence's active styling yields to its played styling at completion. The output position is an estimate, not independent evidence of acoustic presentation.
+
+The host integration harness passed 16 tests, including queue and completion module tests, partial submission, streamed chunks, discarded work, regression and the no-next-sentence case. Reproduce with `rustc --edition 2021 -Awarnings --test rust-mobile/benchmarks/results/host-sentence-completion-2026-11-11/integration.rs -o /tmp/narrator-completion && /tmp/narrator-completion`. These tests simulate state calls; real output failures, concurrent cancellation, seeks, streaming and device rendering still require validation. No audible-quality or word-alignment accuracy claim follows from them.

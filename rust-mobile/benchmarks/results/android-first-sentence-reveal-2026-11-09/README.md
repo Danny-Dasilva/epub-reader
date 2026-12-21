@@ -1,0 +1,5 @@
+# Explicit first-sentence reveal
+
+The Android debug APK SHA-256 `5ce0da8b053faa816ff8d85a028609be56bf4976c91fd772fc03236a4d6b6f1d` ran on emulator-5580 with software graphics. A [synthetic parsed-book fixture](fixture.json), SHA-256 `049864c400a114a3829cc5c6b139684f29bc56506d2a957ea7f43f11721abaeb`, contains a leading image followed by a very tall paragraph with two stored sentences. The book was temporarily opened at saved sentence 1. After a manual scroll to its [leading image](before.png), tapping Previous selected sentence 0 and [revealed its first line](after.png). Reopening the book with saved sentence 0 preserved the [leading image at chapter start](open-start.png).
+
+The emulator library JSON, book-file listing, and both preference XML files were backed up before inserting the fixture and restored byte-for-byte afterward. The injected book and temporary device files were removed, and the normal app was relaunched. This is a synthetic parsed-book emulator smoke, not exhaustive EPUB, navigation, accessibility, or physical-phone validation. The earlier pre-fix APK was not tested in this run.

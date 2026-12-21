@@ -1,0 +1,3 @@
+# Experimental cached-prefix miss
+
+A private silent Android 35 x86_64 emulator running the same opt-in diagnostic APK used the [three-sentence Sky fixture](../emulator-preload-retirement/book.json). Play was pressed while the second sentence was being prepared and only the first was retained. The [trace](ordering.log) shows the first sentence queued and begun once, then the producer acquiring the voice after the second preparation completed, finding that second sentence in cache and beginning it at the first sentence's end offset. The sampled crash buffer was empty. This checks one cache-miss ordering; it does not establish audible continuity or all cancellation and cache invalidation races.

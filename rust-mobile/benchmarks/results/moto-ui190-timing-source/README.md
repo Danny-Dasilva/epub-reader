@@ -1,0 +1,7 @@
+# Word timing source colors
+
+On 2026-11-11, the default Android app built and packaged with the existing Cargo target and offline Gradle cache. APK SHA-256 `a05c2b48529f234cc31c970b56402f72a43d96e77bc704c497f7f250c07e967e`; ZIP integrity and APK signature verification passed. Host palette and transition tests passed. The Moto was displaying a different foreground app, so the APK was not installed and these changes have not been exercised there.
+
+Timed words now carry model or forced-alignment provenance through output, preloading and the existing in-memory sentence cache. The reader chooses purple or emerald based on the actual sampled word, and responds to provenance changes even when the source text range stays the same. The previous animated mark keeps its own timing source. For readable contrast, the emerald active mark uses dark text and remains opaque; the web uses a translucent mark. Benchmark highlight observations now include timing source when that feature is enabled, but no diagnostic capture was run in this pass.
+
+The color indicates how timestamps were generated, not acoustic accuracy. Device checks must cover fresh and cached Leokani and Phonon, fallback and alignment failure, voice changes, both animation settings, all themes and synchronization with actual audio. Experimental feature combinations have not been built in this pass. Full parity and the preparation pulse remain outstanding.

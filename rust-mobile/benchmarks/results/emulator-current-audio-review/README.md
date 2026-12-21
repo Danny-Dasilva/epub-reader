@@ -1,0 +1,7 @@
+# Current Android reading capture
+
+The normal APK (`945db11d14b6a32ceb266263321c9430f485040f1889a93d3d22cf77bb12d4a5`) read a five-sentence synthetic passage with the local Leokani and eSpeak assets on a disposable Android 15 x86-64 emulator with ARM translation, at 320×640 dp. [A playback capture](playback-10.png) shows a word mark, chapter progress and queue information; [a later capture](playback-20.png) shows completion. The crash buffer was empty.
+
+QEMU recorded a 24 kHz mono PCM16 [digital mix](capture.wav), 429,804 samples with peak magnitude 719. The [listening copy](listening.wav) applies a fixed 16× gain without clipping. The [screen recording](screen.mp4) and audio were started separately; the video contains 202 frames over 17.09 seconds and has a variable frame rate. These artifacts permit listening and visual review, but their clocks are not synchronized and the silent emulator capture is not a calibrated wall clock. They do not establish acoustic word-boundary accuracy, animation smoothness, natural sentence pauses, sustained phone performance, or Moto behavior. No human listening verdict was recorded.
+
+The [runner](run.py) stages the synthetic book and local model in a private disposable AVD and uses a private ADB server. The raw audio, listening audio and screen recording SHA-256 values are `6bca5a1ea42c1803ee2a9daad7fbcde4589aa89e2241ea95b8ee8d0191beb718`, `fb8b0719cd0b368125d83effb9a07a2defc1add8c9d5aad539b0c1fc21766069` and `79b2bf9079da3a256e99a4c4a710e4752d078e2b2b8359040dea026651cea463`, respectively.

@@ -1,0 +1,17 @@
+[package]
+name = "android-phonon-thread-study"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+reader-tts = { path = "../../crates/reader-tts" }
+xn = "=0.2.13"
+rayon = "1"
+serde_json = "1"
+sha2 = "0.10"
+
+[patch.crates-io]
+xn-gemm-common = { path = "../../apps/android/vendor/xn-gemm-common" }

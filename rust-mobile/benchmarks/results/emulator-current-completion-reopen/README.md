@@ -1,0 +1,7 @@
+# Current Android chapter completion and reopening
+
+The normal APK (`2b7b82de0dd4c14cc50c2ca6c1e8d25d69301938cee5e174135f88dd0e95cdb7`) played a synthetic 24-sentence book with the local Leokani model on a silent Android 15 x86-64 emulator with ARM translation, at 320×640 dp. The [completion test](complete-test.txt) waited for playback to finish, then observed 100% and sentence 24 on the chapter slider. The [saved library record](completed-library.json) contained sentence index 23 with `sentenceFinished: true`; the [capture](completed.png) showed the completed marker and “Book complete”.
+
+After the saved record appeared, the runner force-stopped and restarted the app. The [reopen test](reopen-test.txt) opened the book at its saved position, observed 100%, then used Previous sentence. The slider moved to sentence 23, showed 92%, and remained stopped; the [new saved record](moved-back-library.json) had sentence index 22 with `sentenceFinished: false`. The crash buffer was empty. This is one complete single-chapter run with a synthetic book. It does not verify audible completion, actual spoken word timing, physical touch, TalkBack speech, multi-chapter or sleep-timer boundaries, power-loss durability, or the disconnected Moto.
+
+The [runner](run.py) uses a private ADB server and a disposable AVD; it requires the local SDK, staged Leokani/eSpeak assets, and a JAR compiled from [CompletionTimelineTest.java](CompletionTimelineTest.java) and the existing legacy test shim.

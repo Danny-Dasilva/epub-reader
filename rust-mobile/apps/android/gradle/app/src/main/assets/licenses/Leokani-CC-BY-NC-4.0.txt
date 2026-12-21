@@ -1,0 +1,7 @@
+Leokani TTS 7M by Milliwatt Labs.
+Source model: https://huggingface.co/milliwattlabs/leokani-tts-7M
+Licensed under Creative Commons Attribution-NonCommercial 4.0 International:
+https://creativecommons.org/licenses/by-nc/4.0/
+
+Android exposes the source model's token durations and applies an integer
+projection rewrite to the pinned graph. The app includes the graph edits.

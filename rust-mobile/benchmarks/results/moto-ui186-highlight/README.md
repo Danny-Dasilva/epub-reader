@@ -1,0 +1,9 @@
+# Highlight source-range observation on Moto
+
+On 2026-11-11, a diagnostic build played a hash-bound, three-chapter synthetic EPUB on a Moto G 5G 2025 with Leokani. The first capture exposed a mismatch: spoken-text ranges began one byte after the independently parsed joined-sentence start in the fixture's real heading and prose sentences. The reader had used EPUB document indices for the muted range even though audio and layout use a single-space-joined sentence coordinate system. The original capture and failing validator output are retained in `capture/` and `initial-validation.txt`.
+
+The reader now caches joined sentence starts when rebuilding a chapter. In the corrected capture, the validator accepted all 16 expected word source ranges and 26 spoken-range observations across 36 sampled UI-state observations. Spoken ranges were checked against independently parsed sentence bounds, expected word boundaries, and the active word. The validator and capture host tests, sentence-offset tests, and spoken-progress tests passed. See `validation-fixed-all.json` and `capture-fixed/`; screenshots are asynchronous to the reported state.
+
+This checks sampled reader state against source offsets and the model-provided audio-frame intervals. It does **not** verify the acoustic word boundaries, physical speaker timing, rendered pixels at the event instant, all languages, or full-book behavior. Independent human or otherwise validated acoustic labels are still required. The synthetic fixture was closed after the run.
+
+The normal APK (SHA-256 `332ccc21bdbb1e4132f8036bb30ba3a6f308ade9cc9cdf8da81dc0d29eba62ac`) passed ZIP, signature and 16 KiB ELF alignment checks, was installed without clearing app data, and launched. The source-range observation used the instrumented build rather than this APK.

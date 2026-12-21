@@ -1,0 +1,7 @@
+# Stopped chapter failure status
+
+A disposable diagnostic APK enabled the existing `diagnostic-preload-retry-once` feature, forcing the saved second sentence of a synthetic three-sentence chapter to fail once. On a silent Android 15 x86-64 emulator with ARM translation, the [instrumentation test](test-result.txt) observed “1 not prepared from here” with Retry available. It then activated Next sentence while stopped and observed “1 not prepared earlier” with Retry absent. The [trace](retry-trace.txt) records the injected failure and a separate retained sentence, and the [screen](after-test.png) shows the later status. The crash buffer was empty.
+
+An [initial attempt](resume-attempt/run.log) tapped Resume instead of Open book and started playback, so it did not exercise the intended stopped state. The successful run used Open book at the saved position. The failure was injected; this does not test a real model or storage failure, audio quality, spoken TalkBack, physical touch or Moto behavior.
+
+The diagnostic APK SHA-256 was `ccc44f0c0b22925ed60949d19dc2a7b0ea444f3899ee80242d6ea202470738bf`. The build script restored the normal APK and compared the rebuilt default native library with its saved copy. The [runner](run.py) uses a disposable AVD, a private ADB server and staged local models; [build-test.sh](build-test.sh) builds the instrumentation JAR. The temporary APK, JAR and regenerable packaging intermediates were removed after the check.

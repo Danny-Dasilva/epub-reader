@@ -1,0 +1,7 @@
+# Library preview cancellation smoke test
+
+On 2026-11-11, a disposable Android 15 emulator with ARM64 translation and Moto-like screen dimensions ran experimental Sky APK SHA-256 `18d3f39a8edf5d2ad2aee45398549b4d10758c901069922389d3cce0ac1a4dbe`. The APK passed ZIP and v2 signature checks. The library contained 30 synthetic parsed-JSON books with saved positions and no previews.
+
+In one run, preview count was one just before opening the EPUB picker. It was three while the picker was active and remained three at a later check. After cancelling the picker, it reached 30 ([returned library](resumed.png)). In a separate reset, count was one before opening a book, three after it opened and still three at a later check ([reader](book-opened.png)); after returning to the library it reached 30 ([returned](returned.png)). Counts are snapshots and do not establish whether a particular parse was already in progress at cancellation.
+
+Host tests cover cancellation during EPUB parsing, preservation of saved progress and rejection of stale results. Cancellation is checked between chapter operations; individual ZIP reads, markup or JSON decoding, and a cover decode already in progress cannot be interrupted. These tests do not measure real-phone CPU, memory, responsiveness, audio or accessibility. The APK was installed on the Moto without clearing data but not launched there. The disposable emulator, private ADB server and shared-memory files were stopped and removed after the test.

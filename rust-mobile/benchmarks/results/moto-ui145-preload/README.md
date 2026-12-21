@@ -1,0 +1,7 @@
+# Moto experimental chapter-preload regression
+
+On 2026-11-11, experimental UI145 (APK SHA-256 `5c03ed919a98fc9ac43c60edf0c6805ce524a45a7a2205905d186e937f7bbae8`) ran the synthetic lighthouse EPUB with Leokani on the Moto G 5G 2025. Its benchmark run completed with a pre-drain underrun delta of zero; this does not establish audible continuity or acoustic timing accuracy.
+
+To test a fresh cache, generation speed was changed from 1.10× to 1.25× after playback ended on sentence 4, then the chapter was selected from its beginning. The screenshot `replan-in-progress.png` shows one retained, one waiting and sentence 2 preparing; `replan-ready.png` shows three retained and zero waiting. The fourth stored sentence is a duplicate synthetic title that the speech cursor skips. A subsequent playback emitted cache-hit events for sentences 2–4 (`synthetic-events.jsonl`, job 2), at 43,800, 51,000 and 57,000 frames respectively. This is a single short fixture; long chapters, eviction, races, background behavior, and acoustic timing remain unverified.
+
+The previous UI143 experiment left only one retained entry and zero waiting after the same backward selection; see `../moto-ui143-preload/backward-seek-gap.png`. The scheduler now replans from the earlier selection, uses live cache inventory and avoids duplicating in-flight work; seven host tests pass. After testing, generation speed was restored to 1.00×, dark theme was restored, and the original 1.25× playback speed remained unchanged. The normal UI144 APK was reinstalled with app data preserved.

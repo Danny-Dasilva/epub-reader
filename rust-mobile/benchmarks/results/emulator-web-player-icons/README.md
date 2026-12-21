@@ -1,0 +1,7 @@
+# Web-style player icons
+
+The Android footer draws the web player's play, pause, chapter navigation and settings shapes while retaining the existing control hit targets. Android release `cargo check` and `cargo build` with `experimental-sky` passed. The tested APK SHA-256 is `d9a0008bcfec9aba88c92511a95e4cbac6235f73b62819f16e39a4fca57d9ae8`; ZIP and APK signature checks passed.
+
+A silent software Android 35 emulator imported the synthetic two-chapter EPUB. The [first chapter](first.png) showed the dimmed previous control; tapping next opened the [second chapter](next.png) with next dimmed. A tap on next there left the chapter unchanged, and the [settings icon opened the sheet](settings.png). At 320 dp the [footer was visible](narrow.png), and a tap on the upper part of previous returned to the [first chapter](back.png). An initial lower tap did not navigate; the emulator's visible system-navigation back indicator overlaps that area, so this is not evidence of an unobstructed hit target at all positions. The emulator also displayed a system-not-responding dialog during first boot and was very slow; it later recovered.
+
+The candidate was installed on the dozing Moto without clearing app data or opening the app. No physical interaction, audible playback, pause-icon rendering, other themes, accessibility, or full parity was validated in this run. No voice model was staged on the emulator.

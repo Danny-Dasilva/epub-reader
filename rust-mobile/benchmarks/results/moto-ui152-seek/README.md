@@ -1,0 +1,7 @@
+# Moto sentence seek and touch check
+
+On 2026-11-11, APK SHA-256 `c99591a1ee033b3312f9725b8901f0bb2bf902fabf75e8a748e3e2623ae79a99` was installed on the Moto G 5G 2025 with app data retained. The APK was built with `benchmark-sentence-tap`; after this check, `reader-sentence-tap` was added to the default feature set. APK integrity, signature verification, and 16 KiB native ELF alignment checks passed. The phone itself uses 4 KiB pages.
+
+With the synthetic lighthouse fixture, tapping “The keeper” after playback finished selected sentence 3 and started playback (`tap-stopped.png`). After pausing, tapping “A gentle” selected sentence 4 and started playback (`paused.png`, `tap-paused.png`). Back-skip selected sentence 1 and started playback (`skip.png`); a subsequent timeline drag selected sentence 4 and started playback (`timeline.png`). The existing sleep timer navigation boundary remains checked before playback restarts.
+
+On the long synthetic paragraph, a swipe moved the text while playback remained paused at sentence 5 (`scroll-before.png`, `scroll-after.png`), and a subsequent tap initiated a new sentence (`tap-after-scroll.png`). The exact source position of that latter tap was not independently verified after scrolling inertia. The short and long benchmark result JSON files contain the raw run data; they do not establish acoustic continuity or word-boundary accuracy. This smoke test does not cover screen-reader operation, bidirectional or complex-script hit testing, multi-touch, all scrolling races, or sustained playback responsiveness.

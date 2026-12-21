@@ -1,0 +1,7 @@
+# Moto sleep preset selector
+
+On 2026-11-11, APK SHA-256 `b5c473e53862e6fdac3e8bd15f001968d4a7576719592af95a3fdd975d96b290` was installed on the Moto G 5G 2025 without clearing data. The synthetic long chapter was playing at 1.25×. Screenshots `five.png`, `ten.png`, `fifteen.png`, `thirty.png`, `fortyfive.png`, `sixty.png`, `chapter.png` and `off.png` show direct selection of all web timer options and cancellation. This checks selection, not full-duration expiry. The adapter host suite passed 12 tests, including the requested active duration of each numeric preset.
+
+The first build retained a stale “Sleep timer off” status when another preset was selected. APK SHA-256 `75283c85c4a9521cdf5de4b0f6570395f4b744212d580c4b98b0f98c7cd4630f` fixes that feedback and was installed with data preserved. `final-rearmed.png` shows the corrected status; the timer was turned off afterward. Voice Auto, dark theme, 1.25× playback and 1.00× generation speed were preserved. The final APK passed archive, signature and 16 KiB ELF checks (the phone uses 4 KiB pages). Default non-diagnostic and non-default legacy timer configurations passed Android `cargo check`.
+
+The controls still require active playback before arming; unlike the web reader, they cannot yet be set while stopped. Remaining time, full-duration expiry, background/service lifecycle, screen-reader accessibility and other devices remain unverified. Only synthetic books were used.

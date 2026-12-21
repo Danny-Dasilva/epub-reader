@@ -1,0 +1,7 @@
+# Android chapter progress and remaining time
+
+The collapsed Android timeline labels its percentage as chapter progress and puts the estimated listening time before the preparation count. The compact line distinguishes book time from narration time when later supplementary chapters are skipped. The slider describes the sentence, queue, preparation, and estimate in full.
+
+Two disposable Android 15 emulator runs used the same signed ARM64 APK at 320 × 640. At default text size, the original comparison EPUB was paused on the first prose sentence. The [screen](standard/android.png) showed `Chapter 8% · 2/12` and `Book left ~2m · 7/12 prepared`, and the [seek and pause check](standard/test-result.txt) passed. The earlier [matching web capture](../reader-playback-same-fixture/original-web.png) showed 15% for the same prose sentence because the original includes an additional synthetic chapter title. Android continues to skip that duplicate during narration.
+
+At 1.75× system text, the [paused screen](large/paused.png) showed chapter progress, all three queue counts, remaining time, and the preparation count. The stopped, playing, paused, details expansion, accessibility scroll, and collapse checks passed. Both crash buffers were empty. The 64 host timeline tests, default ARM64 build, no-default-feature check, APK archive check, and signature verification passed. The emulator was silent. The Moto was absent from local ADB. These runs cover the sampled layout and interactions.

@@ -1,0 +1,3 @@
+# Android Sky linking-r highlight
+
+The normal APK SHA-256 `61ad626480bdf2b9aef8edcf1ae5c1b301e55ddc9a78e87bd833f56491847adb` ran with local Sky, eSpeak and CTC assets on a disposable Android 15 x86-64 emulator at 320 × 640. The synthetic [book](book.json) repeats `The hour is late.`. The silent capture shows the green alignment mark on [hour](frame-17.png) and, in a later sentence, on [is](frame-44.png); the crash buffer was empty. This demonstrates word-level display in these sampled frames, not the timing's acoustic accuracy, animation smoothness or audible sentence transitions. The Moto was not connected.

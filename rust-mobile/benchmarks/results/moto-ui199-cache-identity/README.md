@@ -1,0 +1,7 @@
+# Retained-alignment identity
+
+On 2026-11-11, the default Android app built and packaged using the existing Cargo target and offline Gradle cache. APK SHA-256 `49a7443a476b7234832a7e90ac40ecb0a895a6acf27604b27c025164d1a0ddeb` passed ZIP and signature checks and matched the APK installed on the inactive, locked Moto without clearing data. The app was not launched or exercised on the device.
+
+The playback cache inventory now compares Phonon retained entries to the active aligner file identity, using the same identity as real cache lookups. Before an aligner is available, alignment-specific entries are excluded. The identity is held by `Arc` to avoid copying paths on each polling pass. The stopped preloader uses the same matching helper. Eleven cache host tests passed, including absent and mismatched identities, deduplication, eviction and trim. Device checks are still required for model replacement, missing or failing aligners, cache hits and rendered counts. Matching identity does not guarantee a future hit because other frontend inputs can change.
+
+The related `moto-ui154-phonon-boundaries/production-vs-audio.json` analysis shows that in one prior three-sentence trace, synthesis alone was slower than 1.25× audio consumption for each sentence. This is not an audible-gap measurement or a general performance result. No new audio pipeline or buffering policy was enabled in this pass.

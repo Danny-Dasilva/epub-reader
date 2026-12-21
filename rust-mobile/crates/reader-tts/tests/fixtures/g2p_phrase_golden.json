@@ -1,0 +1,338 @@
+[
+  {
+    "text": "The old lighthouse stood at the edge of the bay.",
+    "phonemes": "ðɪ ˈOld lˈIthWs stˈʊd æt ðɪ ˈɛʤ ʌvðə bˈA."
+  },
+  {
+    "text": "Hello there.",
+    "phonemes": "həlˈO ðˈɛɹ."
+  },
+  {
+    "text": "She opened the door and looked outside.",
+    "phonemes": "ʃi ˈOpənd ðə dˈɔɹ ænd lˈʊkt WtsˈId."
+  },
+  {
+    "text": "We walked through the garden together.",
+    "phonemes": "wi wˈɔkt θɹu ðə ɡˈɑɹdən təɡˈɛðəɹ."
+  },
+  {
+    "text": "This is a simple sentence.",
+    "phonemes": "ðɪs ɪz ə sˈɪmpᵊl sˈɛntəns."
+  },
+  {
+    "text": "The story begins on a quiet morning.",
+    "phonemes": "ðə stˈɔɹi bɪɡˈɪnz ˌɔn ə kwˈIət mˈɔɹnɪŋ."
+  },
+  {
+    "text": "He thought about the words she had spoken.",
+    "phonemes": "hi θˈɔt əbˌWt ðə wˈɜɹdz ʃi hæd spˈOkən."
+  },
+  {
+    "text": "Please turn the page and continue reading.",
+    "phonemes": "plˈiz tˈɜɹn ðə pˈAʤ ænd kəntˈɪnju ɹˈidɪŋ."
+  },
+  {
+    "text": "The sun rose above the hills.",
+    "phonemes": "ðə sˈʌn ɹˈOz əbˌʌv ðə hˈɪlz."
+  },
+  {
+    "text": "They waited for the sound of the bell.",
+    "phonemes": "ðA wˈAɾᵻd fəɹðə sˈWnd ʌvðə bˈɛl."
+  },
+  {
+    "text": "A small bird landed on the branch.",
+    "phonemes": "ə smˈɔl bˈɜɹd lˈændᵻd ɔnðə bɹˈænʧ."
+  },
+  {
+    "text": "The book was lying on the table.",
+    "phonemes": "ðə bˈʊk wʌz lˈIɪŋ ɔnðə tˈAbᵊl."
+  },
+  {
+    "text": "She said that she would come back.",
+    "phonemes": "ʃi sˈɛd ðæt ʃi wʊd kˈʌm bˈæk."
+  },
+  {
+    "text": "We have been here for a long time.",
+    "phonemes": "wi həvbɪn hˈɪɹ fəɹɹə lˈɔŋ tˈIm."
+  },
+  {
+    "text": "One day he decided to leave.",
+    "phonemes": "wˈʌn dˈA hi dᵻsˈIdᵻd tə lˈiv."
+  },
+  {
+    "text": "They are waiting for the train.",
+    "phonemes": "ðA ɑɹ wˈAɾɪŋ fəɹðə tɹˈAn."
+  },
+  {
+    "text": "My friend is coming with us.",
+    "phonemes": "mI fɹˈɛnd ɪz kˈʌmɪŋ wɪð ˌʌs."
+  },
+  {
+    "text": "He could not see the other side.",
+    "phonemes": "hi kʊd nˌɑt sˈi ðɪ ˈʌðəɹ sˈId."
+  },
+  {
+    "text": "The old lighthouse stood at the edge of the bay.",
+    "phonemes": "ðɪ ˈOld lˈIthWs stˈʊd æt ðɪ ˈɛʤ ʌvðə bˈA."
+  },
+  {
+    "text": "I have 12 cats.",
+    "phonemes": "ˈI hæv twˈɛlv kˈæts."
+  },
+  {
+    "text": "I have 1 cat.",
+    "phonemes": "ˈI hæv wˈʌn kˈæt."
+  },
+  {
+    "text": "There are 0 cats.",
+    "phonemes": "ðɛɹˌɑɹ zˈiəɹO kˈæts."
+  },
+  {
+    "text": "There are 5 cats.",
+    "phonemes": "ðɛɹˌɑɹ fˈIv kˈæts."
+  },
+  {
+    "text": "There are 10 cats.",
+    "phonemes": "ðɛɹˌɑɹ tˈɛn kˈæts."
+  },
+  {
+    "text": "There are 42 cats.",
+    "phonemes": "ðɛɹˌɑɹ fˈɔɹɾi tˈu kˈæts."
+  },
+  {
+    "text": "There are 99 cats.",
+    "phonemes": "ðɛɹˌɑɹ nˈInti nˈIn kˈæts."
+  },
+  {
+    "text": "I am happy.",
+    "phonemes": "ˈI æm hˈæpi."
+  },
+  {
+    "text": "I read the book yesterday.",
+    "phonemes": "ˈI ɹˈɛd ðə bˈʊk jˈɛstəɹdˌA."
+  },
+  {
+    "text": "I will read the book tomorrow.",
+    "phonemes": "ˈI wɪl ɹˈid ðə bˈʊk təmˈɑɹO."
+  },
+  {
+    "text": "They will wind the clock.",
+    "phonemes": "ðA wɪl wˈInd ðə klˈɑk."
+  },
+  {
+    "text": "The wind is cold.",
+    "phonemes": "ðə wˈɪnd ɪz kˈOld."
+  },
+  {
+    "text": "She lives here.",
+    "phonemes": "ʃi lˈɪvz hˈɪɹ."
+  },
+  {
+    "text": "The lead pipe fell.",
+    "phonemes": "ðə lˈɛd pˈIp fˈɛl."
+  },
+  {
+    "text": "I have 12 cats.",
+    "phonemes": "ˈI hæv twˈɛlv kˈæts."
+  },
+  {
+    "text": "Am I late?",
+    "phonemes": "æm I lˈAt?"
+  },
+  {
+    "text": "We paid $12.50 today.",
+    "phonemes": "wi pˈAd twˈɛlv dˈɑləɹz ænd fˈɪfti sˈɛnts tədˈA."
+  },
+  {
+    "text": "The price is $1.",
+    "phonemes": "ðə pɹˈIs ɪz wˈʌn dˈɑləɹ."
+  },
+  {
+    "text": "The price is $0.50.",
+    "phonemes": "ðə pɹˈIs ɪz fˈɪfti sˈɛnts."
+  },
+  {
+    "text": "The price is $0.01.",
+    "phonemes": "ðə pɹˈIs ɪz wˈʌn sˈɛnt."
+  },
+  {
+    "text": "The price is $1.00.",
+    "phonemes": "ðə pɹˈIs ɪz wˈʌn dˈɑləɹ."
+  },
+  {
+    "text": "The price is $12.01.",
+    "phonemes": "ðə pɹˈIs ɪz twˈɛlv dˈɑləɹz ænd wˈʌn sˈɛnt."
+  },
+  {
+    "text": "I read yesterday.",
+    "phonemes": "ˈI ɹˈɛd jˈɛstəɹdˌA."
+  },
+  {
+    "text": "The lead pipe fell.",
+    "phonemes": "ðə lˈɛd pˈIp fˈɛl."
+  },
+  {
+    "text": "She lives here.",
+    "phonemes": "ʃi lˈɪvz hˈɪɹ."
+  },
+  {
+    "text": "They will wind the clock.",
+    "phonemes": "ðA wɪl wˈInd ðə klˈɑk."
+  },
+  {
+    "text": "The wind is cold.",
+    "phonemes": "ðə wˈɪnd ɪz kˈOld."
+  },
+  {
+    "text": "Am I late?",
+    "phonemes": "æm I lˈAt?"
+  },
+  {
+    "text": "I have 12 cats.",
+    "phonemes": "ˈI hæv twˈɛlv kˈæts."
+  },
+  {
+    "text": "The price is $41.19.",
+    "phonemes": "ðə pɹˈIs ɪz fˈɔɹɾi wˈʌn dˈɑləɹz ænd nˈIntin sˈɛnts."
+  },
+  {
+    "text": "The price is $50.83.",
+    "phonemes": "ðə pɹˈIs ɪz fˈɪfti dˈɑləɹz ænd ˈAɾi θɹˈi sˈɛnts."
+  },
+  {
+    "text": "The price is $6.09.",
+    "phonemes": "ðə pɹˈIs ɪz sˈɪks dˈɑləɹz ænd nˈIn sˈɛnts."
+  },
+  {
+    "text": "The price is $68.12.",
+    "phonemes": "ðə pɹˈIs ɪz sˈɪksti ˈAt dˈɑləɹz ænd twˈɛlv sˈɛnts."
+  },
+  {
+    "text": "The price is $46.74.",
+    "phonemes": "ðə pɹˈIs ɪz fˈɔɹɾi sˈɪks dˈɑləɹz ænd sˈɛvənti fˈɔɹ sˈɛnts."
+  },
+  {
+    "text": "The price is $7.64.",
+    "phonemes": "ðə pɹˈIs ɪz sˈɛvən dˈɑləɹz ænd sˈɪksti fˈɔɹ sˈɛnts."
+  },
+  {
+    "text": "The price is $27.04.",
+    "phonemes": "ðə pɹˈIs ɪz twˈɛnti sˈɛvən dˈɑləɹz ænd fˈɔɹ sˈɛnts."
+  },
+  {
+    "text": "The price is $11.55.",
+    "phonemes": "ðə pɹˈIs ɪz ɪlˈɛvən dˈɑləɹz ænd fˈɪfti fˈIv sˈɛnts."
+  },
+  {
+    "text": "The price is $53.08.",
+    "phonemes": "ðə pɹˈIs ɪz fˈɪfti θɹˈi dˈɑləɹz ænd ˈAt sˈɛnts."
+  },
+  {
+    "text": "The price is $30.11.",
+    "phonemes": "ðə pɹˈIs ɪz θˈɜɹɾi dˈɑləɹz ænd ɪlˈɛvən sˈɛnts."
+  },
+  {
+    "text": "The price is $70.54.",
+    "phonemes": "ðə pɹˈIs ɪz sˈɛvənti dˈɑləɹz ænd fˈɪfti fˈɔɹ sˈɛnts."
+  },
+  {
+    "text": "The price is $7.72.",
+    "phonemes": "ðə pɹˈIs ɪz sˈɛvən dˈɑləɹz ænd sˈɛvənti tˈu sˈɛnts."
+  },
+  {
+    "text": "The price is $15.28.",
+    "phonemes": "ðə pɹˈIs ɪz fˈɪftin dˈɑləɹz ænd twˈɛnti ˈAt sˈɛnts."
+  },
+  {
+    "text": "The price is $80.80.",
+    "phonemes": "ðə pɹˈIs ɪz ˈAɾi dˈɑləɹz ænd ˈAɾi sˈɛnts."
+  },
+  {
+    "text": "The price is $74.07.",
+    "phonemes": "ðə pɹˈIs ɪz sˈɛvənti fˈɔɹ dˈɑləɹz ænd sˈɛvən sˈɛnts."
+  },
+  {
+    "text": "The price is $73.74.",
+    "phonemes": "ðə pɹˈIs ɪz sˈɛvənti θɹˈi dˈɑləɹz ænd sˈɛvənti fˈɔɹ sˈɛnts."
+  },
+  {
+    "text": "The price is $50.06.",
+    "phonemes": "ðə pɹˈIs ɪz fˈɪfti dˈɑləɹz ænd sˈɪks sˈɛnts."
+  },
+  {
+    "text": "The price is $28.05.",
+    "phonemes": "ðə pɹˈIs ɪz twˈɛnti ˈAt dˈɑləɹz ænd fˈIv sˈɛnts."
+  },
+  {
+    "text": "The price is $71.17.",
+    "phonemes": "ðə pɹˈIs ɪz sˈɛvənti wˈʌn dˈɑləɹz ænd sˈɛvəntˌin sˈɛnts."
+  },
+  {
+    "text": "The price is $37.53.",
+    "phonemes": "ðə pɹˈIs ɪz θˈɜɹɾi sˈɛvən dˈɑləɹz ænd fˈɪfti θɹˈi sˈɛnts."
+  },
+  {
+    "text": "The price is $18.69.",
+    "phonemes": "ðə pɹˈIs ɪz ˈAtin dˈɑləɹz ænd sˈɪksti nˈIn sˈɛnts."
+  },
+  {
+    "text": "The price is $15.73.",
+    "phonemes": "ðə pɹˈIs ɪz fˈɪftin dˈɑləɹz ænd sˈɛvənti θɹˈi sˈɛnts."
+  },
+  {
+    "text": "The price is $39.71.",
+    "phonemes": "ðə pɹˈIs ɪz θˈɜɹɾi nˈIn dˈɑləɹz ænd sˈɛvənti wˈʌn sˈɛnts."
+  },
+  {
+    "text": "The price is $87.23.",
+    "phonemes": "ðə pɹˈIs ɪz ˈAɾi sˈɛvən dˈɑləɹz ænd twˈɛnti θɹˈi sˈɛnts."
+  },
+  {
+    "text": "The price is $13.74.",
+    "phonemes": "ðə pɹˈIs ɪz θˈɜɹtin dˈɑləɹz ænd sˈɛvənti fˈɔɹ sˈɛnts."
+  },
+  {
+    "text": "The price is $73.81.",
+    "phonemes": "ðə pɹˈIs ɪz sˈɛvənti θɹˈi dˈɑləɹz ænd ˈAɾi wˈʌn sˈɛnts."
+  },
+  {
+    "text": "The price is $24.47.",
+    "phonemes": "ðə pɹˈIs ɪz twˈɛnti fˈɔɹ dˈɑləɹz ænd fˈɔɹɾi sˈɛvən sˈɛnts."
+  },
+  {
+    "text": "The price is $12.70.",
+    "phonemes": "ðə pɹˈIs ɪz twˈɛlv dˈɑləɹz ænd sˈɛvənti sˈɛnts."
+  },
+  {
+    "text": "The price is $91.08.",
+    "phonemes": "ðə pɹˈIs ɪz nˈInti wˈʌn dˈɑləɹz ænd ˈAt sˈɛnts."
+  },
+  {
+    "text": "The price is $72.07.",
+    "phonemes": "ðə pɹˈIs ɪz sˈɛvənti tˈu dˈɑləɹz ænd sˈɛvən sˈɛnts."
+  },
+  {
+    "text": "The price is $79.26.",
+    "phonemes": "ðə pɹˈIs ɪz sˈɛvənti nˈIn dˈɑləɹz ænd twˈɛnti sˈɪks sˈɛnts."
+  },
+  {
+    "text": "The price is $63.87.",
+    "phonemes": "ðə pɹˈIs ɪz sˈɪksti θɹˈi dˈɑləɹz ænd ˈAɾi sˈɛvən sˈɛnts."
+  },
+  {
+    "text": "The price is $68.54.",
+    "phonemes": "ðə pɹˈIs ɪz sˈɪksti ˈAt dˈɑləɹz ænd fˈɪfti fˈɔɹ sˈɛnts."
+  },
+  {
+    "text": "The price is $99.40.",
+    "phonemes": "ðə pɹˈIs ɪz nˈInti nˈIn dˈɑləɹz ænd fˈɔɹɾi sˈɛnts."
+  },
+  {
+    "text": "The price is $59.74.",
+    "phonemes": "ðə pɹˈIs ɪz fˈɪfti nˈIn dˈɑləɹz ænd sˈɛvənti fˈɔɹ sˈɛnts."
+  },
+  {
+    "text": "The price is $58.46.",
+    "phonemes": "ðə pɹˈIs ɪz fˈɪfti ˈAt dˈɑləɹz ænd fˈɔɹɾi sˈɪks sˈɛnts."
+  }
+]

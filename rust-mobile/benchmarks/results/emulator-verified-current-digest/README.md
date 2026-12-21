@@ -1,0 +1,5 @@
+# Cached output equivalence diagnostic
+
+Separate diagnostic emulator runs hashed the f32 PCM bytes and the chapter, sample ranges, source ranges and timing source of every word immediately before cached sentences entered the output queue. For sentences 1 and 2 of the synthetic fixture, the baseline and verified early-cache candidate returned identical [PCM and timing hashes](comparison.json): each had 170,400 frames and 17 word ranges. Run `python3 compare.py` to recheck the recorded logs. The hash instrumentation is enabled only by `diagnostic-cached-output-digest` and adds work, so these runs are not latency benchmarks.
+
+The baseline emulator exhausted temporary storage and its crash buffer contains Google Messages and launcher failures; no Narrator process crash appears in that buffer. The candidate crash buffer was empty. Both scripts reached their expected cache and output events. These conditions limit the baseline run; this comparison covers two repeated synthetic sentences only and does not establish audible quality or independent acoustic alignment.

@@ -1,0 +1,11 @@
+# Desktop pitch-preserving playback
+
+Live speed changes now use a waveform-similarity overlap-add processor on the desktop output path. It preallocates its working buffers and uses a direct ring read at steady 1×. The chapter gate bounds every source read. The output clock uses nominal source positions to keep the chapter and word timelines monotonic while the processor matches waveform windows. This clock still needs comparison with annotated speech and display timing. [Tempo processor](../../../apps/desktop/src/tempo.rs) · [Source clock](../../../apps/desktop/src/live_rate.rs) · [Chapter gate](../../../apps/desktop/src/chapter_output_gate.rs)
+
+All 233 default desktop tests passed. The 440 Hz test stayed within 12 Hz at all six presets and after a live 1× → 2× switch. Tests also checked fragmented input, the final source sample at 2×, and reset of the waveform history at a chapter cutoff. Real Leokani tests verified that 2× emitted half the output frames for the same source timeline. The pause check and both muted PipeWire chapter-boundary checks passed. [Host tests](desktop-tests-tail.log) · [Rate check](model-rate.log) · [Pause check](model-pause.log) · [Chapter boundary](pipewire-gate.log) · [Final boundary](pipewire-final-gate.log)
+
+The Linux UI test switched from 1.25× to 2× at sentence 2 and kept all 18 prepared sentences. It also changed speed while paused, resumed, and restored the saved rate after reopening the app. The private AT-SPI session used an in-memory settings backend and muted PipeWire. [UI test](ui-result.txt) · [Screenshot](speed-live.png) · [Executable checksum](executable.sha256)
+
+The offline listening renders use the exact Rust rate converter and the same prepared four-sentence Leokani voice sample. The 2× version is 7.2125 seconds. The live switch version changes speed at 1.45 seconds and lasts 7.9375 seconds. No gain normalization was used. The original begins with the same samples as the live-switch version until the transition. [Original 1× WAV](../primed-listening/separate/complete.wav) · [2× WAV](desktop-2x.wav) · [Live switch WAV](desktop-live-1x-to-2x.wav) · [Render tool](render-pcm.rs) · [Frame counts](render.log)
+
+Listening preference, independent word-boundary labels, Windows and macOS validation, and physical Moto testing remain open. ADB listed zero attached devices during this run.

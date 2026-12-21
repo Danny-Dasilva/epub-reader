@@ -1,0 +1,7 @@
+# Auto-selected Phonon generation-speed changes
+
+When a playing Auto session has resolved to Phonon, changing TTS generation speed now preserves the current session and cached audio, just as for explicitly selected Phonon. The UI reads the current session's voice key without blocking; if the key is unavailable or busy, it keeps the existing conservative invalidation behavior. A subsequent change also preserves an already-resolved stopped Auto/Phonon preloader; see [the preparation test](../emulator-auto-phonon-preload-speed/README.md).
+
+A disposable silent Android 15 x86_64 emulator with ARM translation ran the standard APK `d5b1690464ef0ed4130c24b07db44c1ca239b6799f39dc77ab705b48a4c64a65` with Phonon as the only installed voice, no word-timing model, and a synthetic ten-sentence book. The [UI Automator test](AutoPhononSpeedTest.java) verified Auto was selected, started a session, waited for voice resolution, paused it, changed generation speed from 1.05× to 1×, verified 1× was selected, and observed that playback remained paused. The [test output](test-result.txt) passed and the crash buffer was empty. The APK passed staged asset, ZIP and signature checks.
+
+This does not measure sound, PCM continuity, running-playback transitions, startup races, stopped Auto preparation, competing installed voices, TalkBack or physical-device performance. The emulator and private ADB server were stopped.

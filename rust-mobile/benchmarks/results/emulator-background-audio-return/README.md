@@ -1,0 +1,5 @@
+# Background return and audio position
+
+The standard debug APK (SHA-256 `37f2cdccbb5e8f48e851d2e0c4777b06d3ec13473bc411a27ca7002c22cc4f4b`) ran on a disposable silent Android 15 x86-64 emulator with ARM translation, a local Phonon voice, and background playback disabled. The [test](PausedSettingTest.java) paused playback, changed precise timing, requested Resume, pressed Home, verified the media session paused, returned to the reader, and waited for its media position to advance. The [repeat result](test-result.txt) passed at 2,357 ms; the crash buffer was empty.
+
+The [first standard-build attempt](first-attempt.txt) failed before Home because the playing control did not appear after the early Resume. A [diagnostic rerun](../emulator-early-resume-diag/test-result.txt) passed the same flow and reached 2,200 ms. Therefore this is evidence that the return path can advance audio, not proof that the one-tap startup race is resolved reliably. The emulator was silent; audible output, word timing, background-enabled playback and a physical phone remain unverified.

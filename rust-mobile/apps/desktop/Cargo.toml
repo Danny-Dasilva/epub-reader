@@ -1,0 +1,67 @@
+[package]
+name = "narrator-desktop"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[features]
+experimental-desktop-stretch = ["dep:libloading"]
+
+[dependencies]
+reader-epub = { path = "../../crates/reader-epub" }
+reader-tts = { path = "../../crates/reader-tts" }
+reader-library = { path = "../../crates/reader-library", features = ["completed-chapter-clock"] }
+reader-search = { path = "../../crates/reader-search" }
+reader-audio = { path = "../../crates/reader-audio" }
+reader-align = { path = "../../crates/reader-align" }
+cpal = "=0.18.2"
+chrono = "=0.4.45"
+flume = { version = "=0.12.0", default-features = false, features = ["select"] }
+ort = { version = "=2.0.0-rc.11", default-features = false, features = ["std", "load-dynamic"] }
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+base64 = "0.22"
+unicode-segmentation = "1.12"
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+libloading = { version = "=0.9.0", optional = true }
+gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "13c716b687b47f96a677aaf46c8fa341fa7208da", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+flume = { version = "=0.12.0", default-features = false, features = ["async"] }
+url = "=2.5.8"
+zbus = { version = "=5.19.0", default-features = false, features = ["async-io"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+flume = { version = "=0.12.0", default-features = false, features = ["async"] }
+raw-window-handle = "=0.6.2"
+windows = { version = "=0.62.2", features = [
+    "Foundation", "Media", "Storage_Streams", "Win32_Foundation", "Win32_System_Com",
+    "Win32_System_WinRT", "Win32_UI_Shell",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "=0.6.2"
+flume = { version = "=0.12.0", default-features = false, features = ["async"] }
+objc2 = "=0.6.5"
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSImage"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSArray", "NSData", "NSDictionary", "NSObject", "NSString", "NSValue"] }
+objc2-media-player = { version = "=0.3.2", default-features = false, features = [
+    "block2", "MPMediaItem", "MPMediaEntity", "MPNowPlayingInfoCenter", "MPRemoteCommand",
+    "MPRemoteCommandCenter", "MPRemoteCommandEvent", "objc2-app-kit", "objc2-core-foundation", "std",
+] }
+
+# Omit dependency debug symbols by default to reduce build storage.
+# Set CARGO_PROFILE_DEV_DEBUG=2 or CARGO_PROFILE_TEST_DEBUG=2 when needed.
+[profile.dev]
+debug = 0
+
+[profile.test]
+debug = 0
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
