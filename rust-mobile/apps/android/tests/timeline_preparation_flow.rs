@@ -11,6 +11,12 @@ mod pace_estimate;
 mod queue_state;
 #[path = "../src/sentence_cache.rs"]
 mod sentence_cache;
+#[allow(dead_code)]
+#[path = "../src/sentence_completion.rs"]
+mod sentence_completion;
+#[allow(dead_code)]
+#[path = "../src/sentence_failure.rs"]
+mod sentence_failure;
 #[path = "../src/timeline_runs.rs"]
 mod timeline_runs;
 
@@ -292,4 +298,51 @@ fn stopping_preparation_keeps_existing_queued_audio_visible() {
     assert_eq!(queue.waiting, None);
     assert_eq!(queue.queued.get(&(0, 1)), Some(&1));
     assert_eq!(queue.prepared_counts(0), (0, 0));
+}
+
+#[test]
+fn narration_passes_a_failed_sentence_and_stops_after_three_in_a_row() {
+    const RATE: u32 = 1000;
+    let failing = [1, 4, 5, 6];
+    let mut queue = queue_state::QueueState::default();
+    let mut completion = sentence_completion::SentenceCompletion::default();
+    let mut failures = sentence_failure::Failures::default();
+    let mut end = 0;
+    let mut stopped = None;
+    for sentence in 0..8 {
+        let key = (0, sentence);
+        queue.preparing(key);
+        let frames = if !failing.contains(&sentence) {
+            queue.queueing_whole(key, true, false);
+            2000
+        } else if failures.failed(sentence, "mesm-tts input is too long") == sentence_failure::Action::Skip {
+            queue.mark_unspoken(key);
+            queue.queueing(key);
+            sentence_failure::pause(RATE).len() as u64
+        } else {
+            queue.clear_preparing();
+            stopped = Some(sentence);
+            break;
+        };
+        queue.delivered(key);
+        completion.begin(key, end);
+        end += frames;
+    }
+    assert_eq!(stopped, Some(6));
+    assert_eq!(end, 3 * 2000 + 3 * 300);
+    // The failed sentence is over 300 ms after the first one ends.
+    completion.observe(2299);
+    assert_eq!(*completion.snapshot(), BTreeSet::from([(0, 0)]));
+    completion.observe(2300);
+    assert_eq!(*completion.snapshot(), BTreeSet::from([(0, 0), (0, 1)]));
+    let ready = completion.fully_submitted(2300, end, Some(((0, 5), end)), |key| queue.completion_eligible(key));
+    assert_eq!(ready, (2..6).map(|sentence| (0, sentence)).collect());
+    let empty = BTreeSet::new();
+    assert_eq!(queue.ready_in_range(0, 2, 8, &empty, &ready), 2);
+    let track = runs(&Input { chapter: 0, total: 8, before: 2, current: 2,
+        aligned_retained: &empty, retained: &empty, saved: &empty, queue: &queue, ahead: &empty, fully_submitted: &ready,
+        preparing: None, unavailable: &BTreeSet::new(), oversized: &BTreeSet::new(), checking_retained: false,
+        waiting: &[], prepared_history: &[] });
+    assert_eq!((1..7).map(|sentence| state_at(&track, sentence).unwrap()).collect::<Vec<_>>(),
+        [State::Played, State::Current, State::Queued, State::Unavailable, State::Unavailable, State::Pending]);
 }

@@ -13,6 +13,8 @@ pub use crate::paradee_frontend::{is_nonverbal, spoken_words};
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 pub const SAMPLE_RATE: u32 = 24_000;
 const MAX_PHONEMES: usize = 510;
+/// About two minutes of speech. Longer unbroken text is data, not a word.
+const MAX_WORD_PARTS: usize = 4;
 /// Frames per phoneme after rounding, as rendered by the decoder.
 const DURATION_TENSOR: &str = "/Cast_output_0";
 /// Samples per duration frame.
@@ -216,13 +218,12 @@ impl Paradee {
         }
         let mut lines = vec![Utterance::default()];
         for piece in self.phoneme_pieces(text)? {
-            let count = piece.phonemes.chars().count();
-            if count > MAX_PHONEMES {
-                return Err("word exceeds Paradee token limit".into());
+            for part in word_parts(piece)? {
+                let count = part.phonemes.chars().count();
+                let used = lines.last().map_or(0, Utterance::characters);
+                if used > 0 && used + 1 + count > MAX_PHONEMES { lines.push(Utterance::default()); }
+                if let Some(line) = lines.last_mut() { line.push(text, &part); }
             }
-            let used = lines.last().map_or(0, Utterance::characters);
-            if used > 0 && used + 1 + count > MAX_PHONEMES { lines.push(Utterance::default()); }
-            if let Some(line) = lines.last_mut() { line.push(text, &piece); }
         }
         if lines[0].phonemes.is_empty() {
             return Ok(SpokenAudio { pcm: unpronounceable_pause(), words: Vec::new() });
@@ -476,6 +477,16 @@ impl Paradee {
     }
 }
 
+/// Divide a word that does not fit in one model input. The parts share its
+/// source, so it is still highlighted as one word.
+fn word_parts(piece: PhonemePiece) -> Result<Vec<PhonemePiece>> {
+    if piece.phonemes.chars().count() <= MAX_PHONEMES { return Ok(vec![piece]); }
+    let symbols: Vec<char> = piece.phonemes.chars().collect();
+    if symbols.len() > MAX_PHONEMES * MAX_WORD_PARTS { return Err("word exceeds Paradee token limit".into()); }
+    Ok(symbols.chunks(MAX_PHONEMES)
+        .map(|part| PhonemePiece { phonemes: part.iter().collect(), source: piece.source.clone() }).collect())
+}
+
 /// Synthesize already-normalized misaki phonemes. Reject unsupported
 /// characters and oversize utterances instead of silently truncating text.
 fn synthesize_phonemes(session: &mut Session, vocab: &HashMap<String, i64>, speaker_index: i64, phonemes: &str, speed: f32) -> Result<Rendered> {
@@ -709,6 +720,19 @@ mod tests {
         let words = spoken_words(text).unwrap();
         assert_eq!(words[3].spoken, "nine");
         assert!(text[words[4].source.clone()].contains("9mm"));
+    }
+
+    #[test]
+    fn a_word_longer_than_one_model_input_is_spoken_in_parts() {
+        let piece = |count: usize| PhonemePiece { phonemes: "ˈa".repeat(count / 2), source: Some(3..9) };
+        assert_eq!(word_parts(piece(MAX_PHONEMES)).unwrap(), [piece(MAX_PHONEMES)]);
+        let long = piece(MAX_PHONEMES * 2 + 10);
+        let parts = word_parts(long.clone()).unwrap();
+        assert_eq!(parts.iter().map(|part| part.phonemes.chars().count()).collect::<Vec<_>>(), [MAX_PHONEMES, MAX_PHONEMES, 10]);
+        assert!(parts.iter().all(|part| part.source == long.source));
+        assert_eq!(parts.iter().map(|part| part.phonemes.as_str()).collect::<String>(), long.phonemes);
+        assert_eq!(word_parts(piece(MAX_PHONEMES * MAX_WORD_PARTS)).unwrap().len(), MAX_WORD_PARTS);
+        assert!(word_parts(piece(MAX_PHONEMES * MAX_WORD_PARTS + 2)).is_err());
     }
 
     #[test]

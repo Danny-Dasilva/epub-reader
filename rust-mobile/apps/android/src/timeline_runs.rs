@@ -244,7 +244,8 @@ impl Input<'_> {
     /// Audio readiness independent of the playhead's position on the rail.
     pub fn audio_state_at(&self, index: usize) -> State {
         let key = (self.chapter, index);
-        if self.queue.fully_buffered(&key, self.fully_submitted) {
+        if self.queue.unspoken.contains(&key) { State::Unavailable }
+        else if self.queue.fully_buffered(&key, self.fully_submitted) {
             if self.queue.aligned_queued.contains(&key) || self.aligned_retained.contains(&key) {
                 State::Aligned
             } else {
@@ -285,6 +286,9 @@ pub fn runs(input: &Input<'_>) -> Vec<Run> {
             boundaries.push(index + 1);
         }
     }
+    for &(_, index) in input.queue.unspoken.range(chapter_tail.clone()) {
+        boundaries.extend([index, index + 1]);
+    }
     for (&(_, index), _) in input.queue.queued.range(chapter_tail) {
         boundaries.push(index);
         boundaries.push(index + 1);
@@ -311,7 +315,8 @@ pub fn runs(input: &Input<'_>) -> Vec<Run> {
     for pair in boundaries.windows(2) {
         let (start, end) = (pair[0], pair[1]);
         if start == end { continue; }
-        let state = if start == input.current && !input.oversized.contains(&start) { State::Current }
+        let state = if start == input.current && !input.oversized.contains(&start)
+            && !input.queue.unspoken.contains(&(input.chapter, start)) { State::Current }
             else { input.audio_state_at(start) };
         if let Some(last) = result.last_mut().filter(|last| last.state == state && last.range.end == start) {
             last.range.end = end;
@@ -641,6 +646,30 @@ mod tests {
             preparing: None, unavailable: &BTreeSet::new(), oversized: &BTreeSet::new(), checking_retained: false, waiting: &[], prepared_history: &[] };
         assert_eq!(runs(&input).len(), 2);
         assert_eq!(runs(&Input { total: 0, ..input }), Vec::<Run>::new());
+    }
+
+    #[test]
+    fn a_sentence_that_could_not_be_spoken_stays_unavailable_until_it_has_passed() {
+        let empty = BTreeSet::new();
+        let mut queue = QueueState::default();
+        queue.queueing_whole((0, 1), false, false);
+        queue.mark_unspoken((0, 2));
+        queue.queueing((0, 2));
+        queue.mark_unspoken((1, 3));
+        let submitted = BTreeSet::from([(0, 2)]);
+        let track = |before, current, queue: &QueueState, sent: &BTreeSet<(usize, usize)>| runs(&Input {
+            chapter: 0, total: 5, before, current, aligned_retained: &empty, retained: &empty, saved: &empty, queue,
+            ahead: sent, fully_submitted: sent, preparing: None, unavailable: &BTreeSet::new(), oversized: &BTreeSet::new(),
+            checking_retained: false, waiting: &[], prepared_history: &[] });
+        let ahead = track(0, 0, &queue, &empty);
+        assert_eq!(state_at(&ahead, 1), Some(State::Queued));
+        assert_eq!(state_at(&ahead, 2), Some(State::Unavailable));
+        assert_eq!(state_at(&ahead, 3), Some(State::Pending));
+        queue.delivered((0, 2));
+        assert_eq!(state_at(&track(1, 1, &queue, &submitted), 2), Some(State::Unavailable));
+        assert_eq!(state_at(&track(2, 2, &queue, &submitted), 2), Some(State::Unavailable));
+        assert_eq!(state_at(&track(3, 3, &queue, &submitted), 2), Some(State::Played));
+        assert_eq!(state_at(&track(3, 3, &queue, &submitted), 3), Some(State::Current));
     }
 
     #[test]

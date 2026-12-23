@@ -40,6 +40,9 @@ pub struct QueueState {
     /// Complete sentences prepared in this playback session, independent of
     /// whether their PCM is still queued or retained in cache.
     prepared: BTreeMap<usize, ChapterPrepared>,
+    /// Sentences that failed and have a short silence in their place. They
+    /// can be passed and completed, but never count as ready speech.
+    pub unspoken: BTreeSet<(usize, usize)>,
 }
 
 /// Audio history scoped to the viewed chapter and voice configuration.
@@ -275,7 +278,8 @@ impl QueueState {
     /// Output submission and the playback position must also be checked.
     pub fn completion_eligible(&self, key: (usize, usize)) -> bool {
         !self.abandoned.contains(&key) && !self.queued.contains_key(&key)
-            && self.prepared.get(&key.0).is_some_and(|p| ChapterPrepared::contains(&p.complete, key.1))
+            && (self.unspoken.contains(&key)
+                || self.prepared.get(&key.0).is_some_and(|p| ChapterPrepared::contains(&p.complete, key.1)))
     }
     /// Count complete audio at or beyond the selection. Handoff, cache, and
     /// player inventories can contain the same sentence.
@@ -291,7 +295,7 @@ impl QueueState {
     }
 
     pub fn fully_buffered(&self, key: &(usize, usize), fully_submitted: &BTreeSet<(usize, usize)>) -> bool {
-        fully_submitted.contains(key) || self.complete_handoff(key)
+        !self.unspoken.contains(key) && (fully_submitted.contains(key) || self.complete_handoff(key))
     }
 
     /// Count distinct fully queued sentences and partly submitted sentences.
@@ -303,9 +307,10 @@ impl QueueState {
         if range.is_empty() { return (0, 0); }
         let range = (chapter, range.start)..(chapter, range.end);
         let complete = self.whole_queued.range(range.clone()).filter(|key| !self.abandoned.contains(key)).count()
-            + fully_submitted.range(range.clone()).filter(|key| !self.complete_handoff(key)).count();
+            + fully_submitted.range(range.clone())
+                .filter(|key| !self.complete_handoff(key) && !self.unspoken.contains(key)).count();
         let partial = submitted.range(range)
-            .filter(|key| !self.fully_buffered(key, fully_submitted)).count();
+            .filter(|key| !self.fully_buffered(key, fully_submitted) && !self.unspoken.contains(key)).count();
         (complete, partial)
     }
 
@@ -320,7 +325,8 @@ impl QueueState {
             + self.whole_queued.range(range.clone())
                 .filter(|key| !self.abandoned.contains(key) && !retained.contains(key) && !exclude(key)).count()
             + submitted.range(range)
-                .filter(|key| !self.complete_handoff(key) && !retained.contains(key) && !exclude(key)).count()
+                .filter(|key| !self.complete_handoff(key) && !self.unspoken.contains(key)
+                    && !retained.contains(key) && !exclude(key)).count()
     }
     pub fn abandon(&mut self, key: (usize, usize)) { self.abandoned.insert(key); }
     /// Called only when a full sentence has been synthesized and accepted.
@@ -366,6 +372,12 @@ impl QueueState {
         // sentence owns the preparation state, not the first queued chunk.
         *self.queued.entry(key).or_default() += 1;
     }
+    /// Call before queueing the silence that replaces a failed sentence. Its
+    /// first chunks may already be queued as speech.
+    pub fn mark_unspoken(&mut self, key: (usize, usize)) {
+        if self.preparing.is_some_and(|preparation| preparation.key == key) { self.preparing = None; }
+        self.unspoken.insert(key);
+    }
     pub fn queueing_whole(&mut self, key: (usize, usize), has_timing: bool, aligned: bool) {
         self.queueing(key);
         self.mark_prepared(key, has_timing, aligned);
@@ -386,6 +398,47 @@ impl QueueState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_unspoken_sentence_can_complete_but_is_never_ready_speech() {
+        let mut queue = QueueState::default();
+        let empty = BTreeSet::new();
+        let key = (0, 2);
+        queue.plan_after(key, 6);
+        queue.preparing(key);
+        queue.mark_unspoken(key);
+        queue.queueing(key);
+        assert_eq!(queue.preparing, None);
+        assert!(!queue.completion_eligible(key), "its silence is still queued");
+        assert_eq!(queue.ready_in_range(0, 0, 6, &empty, &empty), 0);
+        queue.delivered(key);
+        assert!(queue.completion_eligible(key));
+        // The silence has reached the player together with a spoken sentence.
+        queue.mark_prepared((0, 1), true, false);
+        let submitted = BTreeSet::from([(0, 1), key]);
+        assert!(!queue.fully_buffered(&key, &submitted));
+        assert_eq!(queue.ready_in_range(0, 0, 6, &empty, &submitted), 1);
+        assert_eq!(queue.buffered_counts(0, 0..6, &submitted, &submitted), (1, 0));
+        assert_eq!(queue.prepared_counts(0), (1, 1));
+        let mut history = AlignmentHistory::default();
+        history.observe(0, 6, &queue, &empty);
+        assert_eq!(history.prepared_ranges(0, 0, 6), [1..2]);
+    }
+    #[test]
+    fn an_unspoken_sentence_dropped_at_the_handoff_is_not_complete() {
+        let mut queue = QueueState::default();
+        queue.mark_unspoken((0, 2));
+        queue.queueing((0, 2));
+        queue.abandon((0, 2));
+        queue.delivered((0, 2));
+        assert!(!queue.completion_eligible((0, 2)));
+    }
+    #[test]
+    fn a_late_failure_does_not_clear_another_sentence_in_preparation() {
+        let mut queue = QueueState::default();
+        queue.preparing((0, 3));
+        queue.mark_unspoken((0, 2));
+        assert_eq!(queue.preparing.map(|item| item.key), Some((0, 3)));
+    }
     #[test]
     fn alignment_history_survives_sessions_and_cache_eviction_but_not_reset_or_chapter_change() {
         let mut h = AlignmentHistory::default();

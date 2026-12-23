@@ -17,6 +17,8 @@ use std::sync::mpsc::sync_channel;
 mod job_claim;
 #[path = "drain_result.rs"]
 mod drain_result;
+#[path = "sentence_failure.rs"]
+mod sentence_failure;
 #[path = "job_wait.rs"]
 mod job_wait;
 #[cfg(feature = "benchmark-sentence-stage")]
@@ -3826,6 +3828,7 @@ fn play_inner(
             let mut sentences = reader_epub::speech_cursor::SpeechCursor::new(&producer_book, start_chapter, start_sentence).enumerate().peekable();
             #[cfg(narrator_fast_cached_start)]
             for _ in 0..early_count { let _ = sentences.next(); }
+            let mut failures = sentence_failure::Failures::default();
             #[cfg(feature = "benchmark-leokani-primed")]
             let mut deferred = None;
             #[cfg(feature = "benchmark-leokani-primed")]
@@ -3847,6 +3850,31 @@ fn play_inner(
                     #[cfg(not(feature = "benchmark-leokani-primed"))]
                     state.queue.plan_after((chapter, sentence_index), producer_book.chapters[chapter].sentences.len());
                     state.queue.preparing((chapter, sentence_index));
+                }
+                // Puts a short silence in place of a sentence that failed.
+                // False when narration must end here instead.
+                macro_rules! sentence_failed {
+                    ($error:expr) => {{
+                        let message: String = $error;
+                        if !producer_alive.load(Ordering::Acquire) || !producer_allowed.load(Ordering::Acquire) {
+                            false
+                        } else if failures.failed(_trace_index, &message) == sentence_failure::Action::Skip {
+                            log::warn!("Skipped chapter {} sentence {}, which could not be spoken: {message}",
+                                chapter + 1, sentence_index + 1);
+                            if let Ok(mut state) = queue_timeline.lock() { state.queue.mark_unspoken((chapter, sentence_index)); }
+                            queue_sentence!((Vec::<TimedWord>::new(), chapter, sentence_index, Some(sentence_failure::WARNING)),
+                                sentence_failure::pause(rate))
+                        } else {
+                            log::warn!("Stopped at chapter {} sentence {}: {message}", chapter + 1, sentence_index + 1);
+                            let unpronounceable = message == "no pronounceable text";
+                            if queue_error!(message) && unpronounceable {
+                                if let Ok(mut state) = queue_timeline.lock() {
+                                    state.unpronounceable_sentence = Some((chapter, sentence_index));
+                                }
+                            }
+                            false
+                        }
+                    }};
                 }
                 // Debug-only integration fixture: exercise the real service,
                 // bounded queue, JNI output and drain with less than one start
@@ -3985,9 +4013,15 @@ fn play_inner(
                         crate::benchmark::trace_sentence(id, "sky_synthesis_end", _trace_index,
                             serde_json::json!({"frames": stream_frames, "completed": matches!(&result, Ok(true))}));
                     }
-                    if let Some(error) = stream_error { let _ = queue_error!(error.to_string()); break; }
+                    if let Some(error) = stream_error {
+                        if sentence_failed!(error.to_string()) { continue; }
+                        break;
+                    }
                     match result {
-                        Err(error) => { let _ = queue_error!(format!("Sky synthesis failed: {error}")); break; }
+                        Err(error) => {
+                            if sentence_failed!(format!("Sky synthesis failed: {error}")) { continue; }
+                            break;
+                        }
                         Ok(false) => break,
                         Ok(true) => {}
                     }
@@ -4001,6 +4035,10 @@ fn play_inner(
                             continue;
                         }
                     };
+                    if let Err(error) = sentence_failure::check_audio(&pcm) {
+                        if sentence_failed!(error.to_string()) { continue; }
+                        break;
+                    }
                     let mut timings = Vec::new();
                     let mut warning = None;
                     #[cfg(all(feature = "reader-sentence-cache", any(not(feature = "benchmark"), feature = "benchmark-sentence-cache")))]
@@ -4323,11 +4361,14 @@ fn play_inner(
                         });
                         drop(run);
                         match result {
+                            Ok(progress) if progress.completed && !stream_has_audio => {
+                                if !sentence_failed!("Speech synthesis produced no audio".to_string()) { break; }
+                            }
                             Ok(progress) if progress.completed => {
                                 #[cfg(feature = "diagnostic-cached-output-digest")]
                                 log::info!("preload_contention streamed_output_digest chapter={chapter} sentence={sentence_index} frames={} words={} pcm={:x} timing={:x}",
                                     progress.samples, stream_word_count, stream_pcm_digest.finalize(), stream_timing_digest.finalize());
-                                if stream_has_audio && producer_alive.load(Ordering::Acquire)
+                                if producer_alive.load(Ordering::Acquire)
                                     && producer_allowed.load(Ordering::Acquire) {
                                     if let Ok(mut state) = queue_timeline.lock() {
                                         // The handoff already applied the terminal quiet-tail
@@ -4346,18 +4387,14 @@ fn play_inner(
                                 emit_playback_event!("synthesis_complete", serde_json::json!({"model":"leokani", "samples":progress.samples, "sample_rate":rate, "chunks":chunks, "long_phrase_chunked":true}));
                             },
                             Ok(_) => break,
-                            Err(error) => {
-                                if producer_alive.load(Ordering::Acquire) && producer_allowed.load(Ordering::Acquire) {
-                                    let _ = queue_error!(error.to_string());
-                                }
-                                break;
-                            }
+                            Err(error) => if !sentence_failed!(error.to_string()) { break; }
                         }
                         continue;
                     }
                     #[cfg(feature = "diagnostic-leokani-inference-threads")]
                     let synthesis_started = std::time::Instant::now();
-                    let result = phonemized.and_then(|p| tts.synthesize_sentence_with_options(sentence, &p, generation_speed, Some(&run.options)));
+                    let result = phonemized.and_then(|p| tts.synthesize_sentence_with_options(sentence, &p, generation_speed, Some(&run.options)))
+                        .and_then(|speech| { sentence_failure::check_audio(&speech.pcm)?; Ok(speech) });
                     drop(run);
                     if !producer_alive.load(Ordering::Acquire) || !producer_allowed.load(Ordering::Acquire) { break; }
                     #[cfg(feature = "diagnostic-leokani-inference-threads")]
@@ -4387,16 +4424,7 @@ fn play_inner(
                                 cache_started.elapsed().as_micros());
                             if !queue_sentence!((mapped, chapter, sentence_index, warning), pcm; true) { break; }
                         },
-                        Err(e) => {
-                            let message = e.to_string();
-                            let unpronounceable = message == "no pronounceable text";
-                            if queue_error!(message) && unpronounceable {
-                                if let Ok(mut state) = queue_timeline.lock() {
-                                    state.unpronounceable_sentence = Some((chapter, sentence_index));
-                                }
-                            }
-                            break;
-                        }
+                        Err(e) => if !sentence_failed!(e.to_string()) { break; }
                     }
                     continue;
                 }
@@ -4538,7 +4566,10 @@ fn play_inner(
                     #[cfg(feature = "benchmark-phonon-pipeline")]
                     { let _ = align_worker::send(&pipeline_requests, Err(message), &producer_alive, &producer_allowed); break; }
                     #[cfg(not(feature = "benchmark-phonon-pipeline"))]
-                    { let _ = queue_error!(message); break; }
+                    {
+                        if sentence_failed!(message) { continue; }
+                        break;
+                    }
                 }
                 #[cfg(feature = "benchmark-phonon-long-stream")]
                 {
@@ -4574,6 +4605,11 @@ fn play_inner(
                     emit_playback_event!("synthesis_complete", serde_json::json!({"model":bench_model, "samples":pcm.len(), "sample_rate":rate, "pcm_f32le_sha256":digest}));
                 }
                 if !producer_alive.load(Ordering::Acquire) || !producer_allowed.load(Ordering::Acquire) { break; }
+                #[cfg(not(feature = "benchmark-phonon-pipeline"))]
+                if let Err(error) = sentence_failure::check_audio(&pcm) {
+                    if sentence_failed!(error.to_string()) { continue; }
+                    break;
+                }
                 let paradee_nonverbal = voice.is_waveform() && reader_tts::paradee::is_nonverbal(sentence);
                 #[cfg(not(any(feature = "benchmark-phonon-pipeline", feature = "benchmark-phonon-deferred-windowed")))]
                 if precise_word_timing && !paradee_nonverbal {
@@ -5022,7 +5058,9 @@ fn play_inner(
                         let is_heading = progress_sink.book.chapters.get(chapter)
                             .and_then(|chapter| chapter.sentences.get(sentence_index))
                             .is_some_and(|sentence| sentence.block_type.as_deref() == Some("heading"));
-                        shared.pace.begin_segment((chapter, sentence_index), frames as u64, rate, is_heading);
+                        // The silence for a failed sentence says nothing about reading pace.
+                        let not_prose = is_heading || shared.queue.unspoken.contains(&(chapter, sentence_index));
+                        shared.pace.begin_segment((chapter, sentence_index), frames as u64, rate, not_prose);
                         shared.segments.push(Segment {
                             start: offset,
                             end: offset + frames as u64,

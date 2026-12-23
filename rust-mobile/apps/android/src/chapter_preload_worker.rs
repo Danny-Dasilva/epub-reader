@@ -947,9 +947,10 @@ pub fn start(book: Arc<Book>, chapter: usize, start: usize, speed: u32, preferen
             if speculative {
                 if matches!(outcome, schedule::Outcome::Retained | schedule::Outcome::Saved) {
                     log::info!("Prepared upcoming chapter={chapter} sentence={sentence}");
-                } else {
+                } else if outcome != schedule::Outcome::Unavailable {
                     // Leave later sentences for the normal playback worker if
-                    // the upcoming prefix could not be prepared in order.
+                    // the upcoming prefix could not be prepared in order. A
+                    // sentence that cannot be spoken is passed over once.
                     following = None;
                 }
             }
