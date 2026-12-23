@@ -594,7 +594,9 @@ The app looks for a newer release at launch and about every six hours on any
 connection. An interrupted download continues later, and is checked against the
 SHA-256 digest from GitHub. It installs a minute after the reader leaves the
 app, and only while nothing is playing. Android 12 and later replace the app
-without asking; older versions show **A new version is ready** in the library.
+without asking once Narrator may install apps, which Android asks for on the
+first update or from **Allow** in the settings. Until then, and on older
+versions, the library shows **A new version is ready**.
 Settings, Reading, **App updates** has the version, **Check now** and
 **Update automatically**. A `-dev` build never updates itself.
 

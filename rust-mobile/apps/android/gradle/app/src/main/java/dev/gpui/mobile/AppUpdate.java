@@ -58,7 +58,7 @@ public final class AppUpdate {
 
     // Called by the reader. None of these block.
 
-    /** version, phase, new version, percent, automatic, needs a tap, minutes since the last check, message. */
+    /** version, phase, new version, percent, automatic, needs a tap, not permitted, minutes since the last check, message. */
     public static String snapshot(Activity activity) {
         SharedPreferences saved = prefs(activity);
         String ready = readyName(activity);
@@ -68,7 +68,8 @@ public final class AppUpdate {
         return String.join("\t", installedName(activity), shown,
                 busy ? saved.getString("found", "") : ready == null ? "" : ready,
                 Integer.toString(percent), automatic(activity) ? "1" : "0",
-                installsWithoutTap(activity) ? "0" : "1", Long.toString(minutes), message);
+                installsWithoutTap(activity) ? "0" : "1", permitted(activity) ? "0" : "1",
+                Long.toString(minutes), message);
     }
 
     public static void checkNow(Activity activity) {
@@ -79,6 +80,13 @@ public final class AppUpdate {
     public static void installNow(Activity activity) {
         Context context = activity.getApplicationContext();
         WORK.execute(() -> install(context, true));
+    }
+
+    /** Opens Android's own switch for this app. */
+    public static void askPermission(Activity activity) {
+        activity.runOnUiThread(() -> activity.startActivity(new Intent(
+                android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                android.net.Uri.fromParts("package", activity.getPackageName(), null))));
     }
 
     public static void setAutomatic(Activity activity, boolean value) {
@@ -162,9 +170,14 @@ public final class AppUpdate {
         return automatic(context) && installsWithoutTap(context) && readyName(context) != null;
     }
 
-    /** Android 12 and later let an app replace itself without asking. */
+    /** Android 12 and later let an app replace itself without asking, once it may install apps at all. */
     private static boolean installsWithoutTap(Context context) {
-        return Build.VERSION.SDK_INT >= 31 && automatic(context) && !prefs(context).getBoolean("needs_tap", false);
+        return Build.VERSION.SDK_INT >= 31 && permitted(context) && automatic(context)
+                && !prefs(context).getBoolean("needs_tap", false);
+    }
+
+    private static boolean permitted(Context context) {
+        return context.getPackageManager().canRequestPackageInstalls();
     }
 
     private static boolean automatic(Context context) {

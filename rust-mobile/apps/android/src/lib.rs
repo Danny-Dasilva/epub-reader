@@ -8662,6 +8662,26 @@ mod android {
                                                             });
                                                         }))
                                                 }))
+                                            .when(!update.local_build() && update.automatic && update.needs_permission, |panel| {
+                                                let reader = cx.weak_entity();
+                                                panel.child(div().px_5().min_h(px(48.)).text_sm().flex().items_center().justify_between().gap_3()
+                                                    .child(div().flex_1().min_w_0().text_xs().text_color(rgb(palette.muted))
+                                                        .child("Android needs your permission, once, for Narrator to install its own updates."))
+                                                    .child(div().id("allow-app-updates").flex_shrink_0().min_h(px(44.)).px_3().flex().items_center()
+                                                        .rounded_md().bg(rgb(palette.background)).role(gpui::Role::Button).focusable()
+                                                        .aria_label("Allow Narrator to install its updates").child("Allow")
+                                                        .when(settings_keyboard, settings_control)
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.app_update_changed(crate::reading_settings::allow_app_updates(), cx);
+                                                        }))
+                                                        .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
+                                                            let _ = reader.update(cx, |this, cx| {
+                                                                if this.compact_tools_open && this.sleep_display_generation == generation {
+                                                                    this.app_update_changed(crate::reading_settings::allow_app_updates(), cx);
+                                                                }
+                                                            });
+                                                        })))
+                                            })
                                             .when(!update.local_build(), |panel| {
                                                 let reader = cx.weak_entity();
                                                 panel.child(div().id("automatic-app-updates").px_5().min_h(px(48.)).text_sm()

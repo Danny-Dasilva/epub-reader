@@ -11,6 +11,7 @@ pub struct AppUpdate {
     percent: u8,
     pub automatic: bool,
     needs_tap: bool,
+    pub needs_permission: bool,
     checked_minutes: Option<u64>,
     message: String,
 }
@@ -18,7 +19,7 @@ pub struct AppUpdate {
 /// Decode AppUpdate.snapshot from the Android side.
 pub fn parse(snapshot: &str) -> Option<AppUpdate> {
     let fields: Vec<&str> = snapshot.split('\t').collect();
-    let [version, phase, found, percent, automatic, needs_tap, checked, message] = fields[..] else { return None; };
+    let [version, phase, found, percent, automatic, needs_tap, needs_permission, checked, message] = fields[..] else { return None; };
     Some(AppUpdate {
         version: version.into(),
         phase: match phase {
@@ -29,6 +30,7 @@ pub fn parse(snapshot: &str) -> Option<AppUpdate> {
         percent: percent.parse::<u8>().ok()?.min(100),
         automatic: automatic == "1",
         needs_tap: needs_tap == "1",
+        needs_permission: needs_permission == "1",
         checked_minutes: checked.parse().ok(),
         message: message.into(),
     })
@@ -81,20 +83,21 @@ mod tests {
 
     #[test]
     fn each_state_says_what_happens_next() {
-        assert_eq!(shown("0.2.1\tidle\t\t0\t1\t0\t-1\t"), ("Not checked for updates yet.".into(), Some("Check now".into())));
-        assert_eq!(shown("0.2.1\tidle\t\t0\t1\t0\t125\t").0, "Up to date · checked 2 h ago");
-        assert_eq!(shown("0.2.1\tdownloading\t0.2.2\t45\t1\t0\t3\t"), ("Downloading 0.2.2 · 45%".into(), None));
-        assert_eq!(shown("0.2.1\tready\t0.2.2\t100\t1\t0\t0\t"),
+        assert_eq!(shown("0.2.1\tidle\t\t0\t1\t0\t0\t-1\t"), ("Not checked for updates yet.".into(), Some("Check now".into())));
+        assert_eq!(shown("0.2.1\tidle\t\t0\t1\t0\t0\t125\t").0, "Up to date · checked 2 h ago");
+        assert_eq!(shown("0.2.1\tdownloading\t0.2.2\t45\t1\t0\t0\t3\t"), ("Downloading 0.2.2 · 45%".into(), None));
+        assert_eq!(shown("0.2.1\tready\t0.2.2\t100\t1\t0\t0\t0\t"),
             ("0.2.2 is ready. It installs after you leave the app.".into(), Some("Install 0.2.2".into())));
-        assert_eq!(shown("0.2.1\tfailed\t\t0\t1\t0\t0\tno internet connection").0, "Could not update: no internet connection.");
+        assert_eq!(shown("0.2.1\tfailed\t\t0\t1\t0\t0\t0\tno internet connection").0, "Could not update: no internet connection.");
     }
 
     #[test]
     fn only_an_update_that_waits_for_the_reader_leaves_the_settings() {
-        assert!(parse("0.2.1\tready\t0.2.2\t100\t0\t1\t0\t").unwrap().waits_for_tap());
-        assert!(!parse("0.2.1\tready\t0.2.2\t100\t1\t0\t0\t").unwrap().waits_for_tap());
-        assert!(parse("0.2.0-dev\tidle\t\t0\t0\t1\t-1\t").unwrap().local_build());
+        assert!(parse("0.2.1\tready\t0.2.2\t100\t0\t1\t0\t0\t").unwrap().waits_for_tap());
+        assert!(!parse("0.2.1\tready\t0.2.2\t100\t1\t0\t0\t0\t").unwrap().waits_for_tap());
+        assert!(parse("0.2.0-dev\tidle\t\t0\t0\t0\t1\t-1\t").unwrap().local_build());
+        assert!(parse("0.2.1\tready\t0.2.2\t100\t1\t1\t1\t0\t").unwrap().needs_permission);
         assert_eq!(parse("0.2.1\tidle"), None);
-        assert_eq!(parse("0.2.1\tother\t\t0\t1\t0\t0\t"), None);
+        assert_eq!(parse("0.2.1\tother\t\t0\t1\t0\t0\t0\t"), None);
     }
 }

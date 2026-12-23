@@ -58,6 +58,17 @@ pub fn install_app_update() -> Result<(), String> {
     })
 }
 
+pub fn allow_app_updates() -> Result<(), String> {
+    bridge::with_env(|env| {
+        let activity = bridge::activity(env)?;
+        let class = bridge::find_app_class(env, UPDATE_CLASS)?;
+        env.call_static_method(&class, jni::jni_str!("askPermission"),
+            jni::jni_sig!("(Landroid/app/Activity;)V"), &[JValue::Object(&activity)])
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    })
+}
+
 pub fn set_automatic_app_updates(value: bool) -> Result<(), String> {
     bridge::with_env(|env| {
         let activity = bridge::activity(env)?;
