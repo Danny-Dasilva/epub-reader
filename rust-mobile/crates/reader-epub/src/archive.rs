@@ -3,10 +3,19 @@ use std::{
     collections::HashSet,
     io::{Cursor, Read, Seek},
 };
+use crate::encoding::decode_text;
 use zip::ZipArchive;
 
 const MAX_FILE: u64 = 64 * 1024 * 1024;
 const MAX_ARCHIVE: u64 = 256 * 1024 * 1024;
+
+/// Why an entry could not be read. A book can do without a missing or damaged
+/// entry, but one that breaks a size limit must stop the import.
+#[derive(Debug)]
+pub enum EntryError { Unreadable(String), Limit(String) }
+impl From<EntryError> for String {
+    fn from(error: EntryError) -> Self { match error { EntryError::Unreadable(text) | EntryError::Limit(text) => text } }
+}
 
 trait ReadSeek: Read + Seek {}
 impl<T: Read + Seek> ReadSeek for T {}
@@ -23,13 +32,15 @@ impl<'a> Archive<'a> {
         Self::open_reader_limited(reader, MAX_ARCHIVE)
     }
     fn open_reader_limited(reader: impl Read + Seek + 'a, expanded_limit: u64) -> Result<Self, String> {
-        let mut zip = ZipArchive::new(Box::new(reader) as Box<dyn ReadSeek + 'a>)
+        let zip = ZipArchive::new(Box::new(reader) as Box<dyn ReadSeek + 'a>)
             .map_err(|e| format!("invalid ZIP: {e}"))?;
         let mut names = HashSet::new();
         let mut total = 0u64;
         for i in 0..zip.len() {
+            // Only the central directory is needed here. An entry whose data is
+            // damaged or cannot be decompressed is reported when it is read.
             let file = zip
-                .by_index(i)
+                .by_index_data(i)
                 .map_err(|e| format!("invalid ZIP entry: {e}"))?;
             if !names.insert(
                 file.name()
@@ -50,24 +61,28 @@ impl<'a> Archive<'a> {
             zip: RefCell::new(zip),
         })
     }
-    pub fn read(&self, name: &str) -> Result<Vec<u8>, String> {
+    pub fn read(&self, name: &str) -> Result<Vec<u8>, EntryError> {
         self.read_bounded(name, MAX_FILE)
     }
-    pub fn read_bounded(&self, name: &str, limit: u64) -> Result<Vec<u8>, String> {
+    pub fn read_bounded(&self, name: &str, limit: u64) -> Result<Vec<u8>, EntryError> {
         let mut zip = self.zip.borrow_mut();
         let mut file = zip
             .by_name(name)
-            .map_err(|e| format!("EPUB entry {name}: {e}"))?;
+            .map_err(|e| EntryError::Unreadable(format!("EPUB entry {name}: {e}")))?;
         let size = file.size();
-        if size > limit { return Err(format!("EPUB entry {name} exceeds read limit")); }
+        if size > limit { return Err(EntryError::Limit(format!("EPUB entry {name} exceeds read limit"))); }
         let mut out = Vec::with_capacity(size as usize);
         file.by_ref()
             .take(size + 1)
             .read_to_end(&mut out)
-            .map_err(|e| format!("invalid EPUB entry {name}: {e}"))?;
-        if out.len() as u64 != size {
-            return Err(format!("EPUB entry {name} size mismatch"));
-        }
+            .map_err(|e| {
+                // An entry that expands past its declared size evades the limits
+                // above. The ZIP reader stops it, with only this text to tell.
+                if e.to_string().contains("larger than its declared") { EntryError::Limit(format!("EPUB entry {name} size mismatch: {e}")) }
+                else { EntryError::Unreadable(format!("invalid EPUB entry {name}: {e}")) }
+            })?;
+        if out.len() as u64 > size { return Err(EntryError::Limit(format!("EPUB entry {name} size mismatch"))); }
+        if out.len() as u64 != size { return Err(EntryError::Unreadable(format!("EPUB entry {name} size mismatch"))); }
         Ok(out)
     }
     pub fn copy_to(&self, name: &str, output: &mut impl std::io::Write) -> Result<(), String> {
@@ -80,41 +95,9 @@ impl<'a> Archive<'a> {
         if copied != size { return Err(format!("EPUB entry {name} size mismatch")); }
         Ok(())
     }
-    pub fn text(&self, name: &str) -> Result<String, String> {
-        decode_text(self.read(name)?, name)
+    pub fn text(&self, name: &str) -> Result<String, EntryError> {
+        decode_text(self.read(name)?, name).map_err(EntryError::Unreadable)
     }
-}
-
-/// EPUB XML resources may be UTF-8 or UTF-16. A UTF-16 byte-order mark is
-/// needed to decode the document before handing it to the XML/HTML parser.
-fn decode_text(bytes: Vec<u8>, name: &str) -> Result<String, String> {
-    // XML's byte-order signatures also match other 16-bit encodings. Do not
-    // guess from them: these bytes are valid UTF-8 with embedded NULs and would
-    // otherwise be rendered as garbage by the lenient HTML fallback.
-    if bytes.starts_with(&[0x00, b'<', 0x00, b'?'])
-        || bytes.starts_with(&[b'<', 0x00, b'?', 0x00])
-    {
-        return Err(format!("unsupported BOM-less 16-bit XML encoding in {name}"));
-    }
-    let little_endian = match bytes.get(..2) {
-        Some([0xff, 0xfe]) => Some(true),
-        Some([0xfe, 0xff]) => Some(false),
-        _ => None,
-    };
-    if let Some(little_endian) = little_endian {
-        let body = &bytes[2..];
-        if body.len() % 2 != 0 {
-            return Err(format!("invalid UTF-16 in {name}"));
-        }
-        let units = body.chunks_exact(2).map(|pair| {
-            let pair = [pair[0], pair[1]];
-            if little_endian { u16::from_le_bytes(pair) } else { u16::from_be_bytes(pair) }
-        });
-        return char::decode_utf16(units)
-            .collect::<Result<String, _>>()
-            .map_err(|_| format!("invalid UTF-16 in {name}"));
-    }
-    String::from_utf8(bytes).map_err(|_| format!("invalid UTF-8 in {name}"))
 }
 
 #[cfg(test)]

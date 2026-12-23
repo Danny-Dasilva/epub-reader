@@ -1,17 +1,22 @@
 //! EPUB import and structured reading model. Offsets are UTF-8 byte offsets.
 //! Images are retained separately from spoken text.
 mod archive;
+mod encoding;
 pub mod navigation;
 pub mod notes;
+pub mod problem;
 mod unspoken;
 pub mod speech_cursor;
 mod web_import;
 mod xml;
-use archive::Archive;
+use archive::{Archive, EntryError};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+/// For the library's backup files, so that both use one version.
+#[doc(hidden)]
+pub use zip;
 pub use web_import::import_web_book_json;
 use xml::Document;
 
@@ -27,8 +32,29 @@ pub struct Book {
     /// Contents, links and display names for the reader. Older serialized books omit it.
     #[serde(default)]
     pub navigation: navigation::Navigation,
+    /// Chapter files that were missing or damaged and are left out.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unreadable_chapters: usize,
 }
+fn is_zero(value: &usize) -> bool { *value == 0 }
 impl Book {
+    /// Whether every position and text range lies inside the book. A stored book
+    /// from an untrusted file must pass this before the reader indexes into it.
+    pub fn is_consistent(&self) -> bool {
+        let sentences = |chapter: usize| self.chapters.get(chapter).map(|chapter| chapter.sentences.len());
+        // The start of a chapter without sentences is a valid position too.
+        let place = |chapter: usize, sentence: usize| sentences(chapter).is_some_and(|count| sentence < count.max(1));
+        !self.chapters.is_empty()
+            && self.chapters.iter().all(|chapter| chapter.images.iter().all(|image| image.sentence_index <= chapter.sentences.len())
+                && chapter.sentences.iter().all(|sentence| sentence.start_index <= sentence.end_index
+                    && sentence.formatting.iter().all(|span| sentence.text.get(span.start_index..span.end_index).is_some())
+                    && sentence.spoken.as_ref().is_none_or(|spoken| spoken.is_empty() || spoken.len() == sentence.text.len())))
+            && self.navigation.contents.iter().all(|entry| place(entry.chapter, entry.sentence))
+            && self.navigation.links.iter().all(|link| place(link.chapter, link.sentence) && place(link.target.0, link.target.1))
+            && self.navigation.notes.iter().all(|note| place(note.target.0, note.target.1) && place(note.target.0, note.last)
+                && self.chapters.get(note.chapter).and_then(|chapter| chapter.sentences.get(note.sentence))
+                    .is_some_and(|sentence| sentence.text.get(note.start..note.end).is_some()))
+    }
     /// The name to show for a reading position, preferring the publisher's contents.
     pub fn place_name(&self, chapter: usize, sentence: usize) -> String {
         self.navigation.name_at(chapter, sentence).map(str::trim)
@@ -137,6 +163,7 @@ fn attr_has_token(d: &Document, i: usize, key: &str, token: &str) -> bool {
         value.split_whitespace().any(|part| part.eq_ignore_ascii_case(token))
     })
 }
+const INVALID_URL: &str = "invalid EPUB resource URL";
 fn normalize_path(base: &str, href: &str) -> Result<String, String> {
     let raw = href.split(['#', '?']).next().unwrap_or("");
     // A literal colon in the first segment can introduce a URI scheme, but
@@ -147,7 +174,7 @@ fn normalize_path(base: &str, href: &str) -> Result<String, String> {
     }
     let href = percent_decode_str(raw)
         .decode_utf8()
-        .map_err(|_| "invalid EPUB resource URL")?;
+        .map_err(|_| INVALID_URL)?;
     let encoded_scheme_with_slash = href
         .split_once(":/")
         .is_some_and(|(prefix, _)| !prefix.contains('/'));
@@ -255,16 +282,46 @@ fn embedded_image_url(src: &str) -> Option<String> {
 }
 
 fn package_document(zip: &Archive<'_>) -> Result<(String, Document), String> {
-    let container = Document::parse(&zip.text("META-INF/container.xml")?)?;
+    let container = Document::parse(&zip.text("META-INF/container.xml")?)
+        .map_err(|e| format!("invalid EPUB container: {e}"))?;
     let root = container
         .first("rootfile")
         .ok_or("EPUB container has no rootfile")?;
     let package_path = normalize_path(
         "",
-        attr(&container, root, "full-path").ok_or("missing package path")?,
+        attr(&container, root, "full-path").ok_or("EPUB container has no package path")?,
     )?;
-    let opf = Document::parse(&zip.text(&package_path)?)?;
+    let opf = Document::parse(&zip.text(&package_path)?).map_err(|e| format!("invalid EPUB package: {e}"))?;
     Ok((package_path, opf))
+}
+
+fn title_and_author(opf: &Document) -> (String, String) {
+    let metadata = |name: &str| {
+        opf.first(name)
+            .map(|i| clean(&opf.text(i)))
+            .filter(|s| !s.is_empty())
+    };
+    (metadata("title").unwrap_or("Unknown Title".into()), metadata("creator").unwrap_or("Unknown Author".into()))
+}
+
+/// Title and author from the package alone, without reading any chapter.
+pub fn read_title_and_author(reader: impl std::io::Read + std::io::Seek) -> Result<(String, String), String> {
+    Ok(title_and_author(&package_document(&Archive::open_reader(reader)?)?.1))
+}
+
+/// Paths of the entries that META-INF/encryption.xml lists. Books commonly list
+/// only obfuscated fonts, which this reader does not use.
+fn encrypted_entries(zip: &Archive<'_>) -> Result<HashSet<String>, String> {
+    let text = match zip.text("META-INF/encryption.xml") {
+        Ok(text) => text,
+        Err(EntryError::Limit(error)) => return Err(error),
+        Err(EntryError::Unreadable(_)) => return Ok(HashSet::new()),
+    };
+    let Ok(document) = Document::parse(&text) else { return Ok(HashSet::new()); };
+    Ok((1..document.nodes.len()).filter(|&i| document.local(i) == "CipherReference")
+        .filter_map(|i| attr(&document, i, "URI"))
+        // The paths start at the root of the archive, not at this file.
+        .filter_map(|uri| normalize_path("", uri.trim_start_matches('/')).ok()).collect())
 }
 
 fn manifest_items(opf: &Document) -> HashMap<String, Item> {
@@ -367,20 +424,16 @@ pub fn parse_epub_with_expanded_limit_and_cancel(bytes: &[u8], expanded_limit: u
 fn parse_archive(zip: Archive<'_>, cancelled: &dyn Fn() -> bool) -> Result<Book, String> {
     if cancelled() { return Err("EPUB parse cancelled".into()); }
     let (package_path, opf) = package_document(&zip)?;
-    let metadata = |name: &str| {
-        opf.first(name)
-            .map(|i| clean(&opf.text(i)))
-            .filter(|s| !s.is_empty())
-    };
-    let title = metadata("title").unwrap_or("Unknown Title".into());
-    let author = metadata("creator").unwrap_or("Unknown Author".into());
+    let (title, author) = title_and_author(&opf);
     let manifest = manifest_items(&opf);
+    let encrypted = encrypted_entries(&zip)?;
     let cover = package_cover(&zip, &opf, &package_path, &manifest, None);
     if cancelled() { return Err("EPUB parse cancelled".into()); }
     let mut chapters = Vec::new();
     let mut marks = Vec::new();
     let mut found = Vec::new();
     let mut stylesheets = HashMap::new();
+    let mut unreadable = Vec::new();
     for i in 1..opf.nodes.len() {
         if opf.local(i) != "itemref" {
             continue;
@@ -392,8 +445,17 @@ fn parse_archive(zip: Archive<'_>, cancelled: &dyn Fn() -> bool) -> Result<Book,
             continue;
         };
         if cancelled() { return Err("EPUB parse cancelled".into()); }
-        let path = normalize_path(dir(&package_path), &item.href)?;
-        let content = zip.text(&path)?;
+        let path = match normalize_path(dir(&package_path), &item.href) {
+            Err(error) if error == INVALID_URL => { unreadable.push(error); continue; }
+            path => path?,
+        };
+        if encrypted.contains(&path) { return Err(problem::COPY_PROTECTED.into()); }
+        // Leave out a chapter that is missing or damaged. Positions, contents and
+        // note links below all count only the chapters that were kept.
+        let content = match zip.text(&path) {
+            Err(EntryError::Unreadable(error)) => { unreadable.push(error); continue; }
+            content => content?,
+        };
         if cancelled() { return Err("EPUB parse cancelled".into()); }
         let html = Document::parse(&content)
             .or_else(|_| Document::parse_html(&content))
@@ -408,6 +470,9 @@ fn parse_archive(zip: Archive<'_>, cancelled: &dyn Fn() -> bool) -> Result<Book,
             found.push(chapter_notes)
         }
         if cancelled() { return Err("EPUB parse cancelled".into()); }
+    }
+    if let Some(error) = unreadable.first().filter(|_| chapters.is_empty()) {
+        return Err(format!("{} {error}", problem::NO_READABLE_TEXT));
     }
     let nav_item = manifest
         .values()
@@ -445,6 +510,7 @@ fn parse_archive(zip: Archive<'_>, cancelled: &dyn Fn() -> bool) -> Result<Book,
         chapters,
         toc,
         navigation,
+        unreadable_chapters: unreadable.len(),
     })
 }
 #[derive(Default)]
@@ -2247,6 +2313,7 @@ mod tests {
             chapters: vec![chapter],
             toc: vec![],
             navigation: Default::default(),
+            unreadable_chapters: 0,
         };
         let narrated: Vec<_> = speech_cursor::SpeechCursor::new(&book, 0, 0).collect();
         assert_eq!(

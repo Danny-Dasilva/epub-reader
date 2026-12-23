@@ -14,7 +14,9 @@ fn book(contents: &str, files: &[(&str, &str)]) -> Book {
     add("OPS/book.opf", format!(r#"<package><metadata><title>Book</title></metadata><manifest><item id="nav" href="nav/toc.xhtml" properties="nav" media-type="application/xhtml+xml"/>{items}</manifest><spine>{spine}</spine></package>"#));
     add("OPS/nav/toc.xhtml", format!(r#"<html xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol>{contents}</ol></nav></body></html>"#));
     for (path, body) in files { add(&format!("OPS/{path}"), format!("<html><head><title>{}</title></head><body>{body}</body></html>", path.rsplit('/').next().unwrap().trim_end_matches(".xhtml").replace('_', " "))); }
-    parse_epub(&zip.finish().unwrap().into_inner()).unwrap()
+    let book = parse_epub(&zip.finish().unwrap().into_inner()).unwrap();
+    assert!(book.is_consistent());
+    book
 }
 fn places(entries: &[ContentsEntry]) -> Vec<(&str, usize, usize, usize)> {
     entries.iter().map(|entry| (entry.label.as_str(), entry.depth, entry.chapter, entry.sentence)).collect()

@@ -53,6 +53,7 @@ pub fn import_web_book_json(input: &str) -> Result<Book, String> {
     let navigation = crate::navigation::Navigation::new(&chapters, &[], &[], "");
     Ok(Book {
         navigation,
+        unreadable_chapters: 0,
         id: required(&v, "id")?.into(),
         title: string(&v, "title").unwrap_or("Unknown Title").into(),
         author: string(&v, "author").unwrap_or("Unknown Author").into(),

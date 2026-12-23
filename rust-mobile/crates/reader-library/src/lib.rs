@@ -16,7 +16,13 @@ use std::{
     },
 };
 
+mod backup;
+mod recovery;
 pub mod web_appearance;
+
+pub use backup::{BackupReport, RestoreReport, is_backup};
+pub use reader_epub::problem::{Problem, explain};
+pub use recovery::Recovery;
 
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
@@ -235,7 +241,7 @@ impl BookFormat {
     }
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Index {
     version: u32,
     books: Vec<BookEntry>,
@@ -254,6 +260,9 @@ pub struct ImportReport {
 pub struct Library {
     root: PathBuf,
     index: Mutex<Index>,
+    recovery: Option<Recovery>,
+    /// Held while a backup is imported, because its unfinished files share a directory.
+    restoring: Mutex<()>,
 }
 
 /// A disposable, bounded JPEG cache; EPUB bytes remain the source of truth.
@@ -263,27 +272,18 @@ impl Library {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, String> {
         let root = path.as_ref().to_path_buf();
         fs::create_dir_all(root.join("books")).map_err(|e| e.to_string())?;
-        let path = root.join("library.json");
-        let index: Index = match fs::read(path) {
-            Ok(data) => {
-                serde_json::from_slice(&data).map_err(|e| format!("invalid library index: {e}"))?
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Index {
-                version: 1,
-                books: Vec::new(),
-                web_preferences: None,
-                progress_previews: Default::default(),
-            },
-            Err(e) => return Err(e.to_string()),
-        };
-        if index.version != 1 {
-            return Err(format!("unsupported library version {}", index.version));
-        }
+        let (index, recovery) = recovery::load(&root)?;
         Ok(Self {
             root,
             index: Mutex::new(index),
+            recovery,
+            restoring: Mutex::new(()),
         })
     }
+
+    /// How a missing or damaged index was recovered when the library opened.
+    /// Tell the user once; the next start opens the repaired index normally.
+    pub fn recovery(&self) -> Option<&Recovery> { self.recovery.as_ref() }
 
     pub fn books(&self) -> Result<Vec<BookEntry>, String> {
         Ok(self
@@ -525,7 +525,7 @@ impl Library {
     ) -> Result<(BookEntry, reader_epub::Book), String> {
         let book = reader_epub::parse_epub(epub)?;
         if book.chapters.is_empty() {
-            return Err("No readable chapters found in this EPUB.".into());
+            return Err(reader_epub::problem::NO_READABLE_TEXT.into());
         }
         let id = format!("{:x}", Sha256::digest(epub));
         let mut index = self.index.lock().map_err(|_| "library lock poisoned")?;
@@ -705,9 +705,17 @@ impl Library {
     }
 
     fn save(&self, index: &Index) -> Result<(), String> {
-        let bytes = serde_json::to_vec(index).map_err(|e| e.to_string())?;
-        atomic_write(&self.root.join("library.json"), &bytes).map_err(|e| e.to_string())
+        save_index(&self.root, index)
     }
+}
+
+fn save_index(root: &Path, index: &Index) -> Result<(), String> {
+    let bytes = serde_json::to_vec(index).map_err(|e| e.to_string())?;
+    atomic_write(&root.join(recovery::INDEX), &bytes).map_err(|e| e.to_string())?;
+    // The copy comes from memory, never from the file on disk, so damage to
+    // library.json cannot reach it. The change itself is already saved.
+    let _ = atomic_write(&root.join(recovery::LAST_GOOD), &bytes);
+    Ok(())
 }
 
 fn valid_id(id: &str) -> bool {
@@ -725,6 +733,13 @@ fn restore_missing_book(path: &Path, data: &[u8]) -> io::Result<()> {
         Ok(_) => Err(io::Error::new(io::ErrorKind::InvalidData, "book path is not a file")),
         Err(e) if e.kind() == io::ErrorKind::NotFound => atomic_write(path, data),
         Err(e) => Err(e),
+    }
+}
+
+fn sync_directory(_path: &Path) {
+    #[cfg(unix)]
+    if let Ok(directory) = File::open(_path) {
+        let _ = directory.sync_all();
     }
 }
 
@@ -749,10 +764,7 @@ fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
         // Once rename succeeds the new index is visible. A later directory
         // fsync failure must not be reported as an uncommitted write: callers
         // would roll back their in-memory state while disk has moved forward.
-        #[cfg(unix)]
-        if let Ok(directory) = File::open(parent) {
-            let _ = directory.sync_all();
-        }
+        sync_directory(parent);
         Ok(())
     })();
     if result.is_err() {
@@ -1399,12 +1411,12 @@ mod tests {
     }
 
     #[test]
-    fn refuses_to_overwrite_corrupted_index() {
+    fn keeps_a_corrupted_index_under_another_name() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("library.json"), b"not json").unwrap();
-        assert!(Library::open(dir.path()).is_err());
+        assert!(Library::open(dir.path()).is_ok());
         assert_eq!(
-            fs::read(dir.path().join("library.json")).unwrap(),
+            fs::read(dir.path().join("library.damaged-1.json")).unwrap(),
             b"not json"
         );
     }

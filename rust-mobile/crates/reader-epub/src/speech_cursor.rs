@@ -418,6 +418,7 @@ mod tests {
     fn book() -> Book {
         Book {
             navigation: Default::default(),
+            unreadable_chapters: 0,
             id: String::new(),
             title: String::new(),
             author: String::new(),

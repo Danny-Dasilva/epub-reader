@@ -19,7 +19,9 @@ fn book(files: &[(&str, &str)]) -> Book {
         let title = path.trim_end_matches(".xhtml").replace('_', " ");
         add(&format!("OPS/{path}"), format!(r#"<html xmlns:epub="http://www.idpf.org/2007/ops"><head><title>{title}</title><link rel="stylesheet" href="css/book.css"/></head><body>{body}</body></html>"#));
     }
-    parse_epub(&zip.finish().unwrap().into_inner()).unwrap()
+    let book = parse_epub(&zip.finish().unwrap().into_inner()).unwrap();
+    assert!(book.is_consistent());
+    book
 }
 
 /// Everything continuous playback says, with gaps closed.
