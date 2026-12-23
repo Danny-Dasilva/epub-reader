@@ -322,7 +322,7 @@ fn precomputed_sentence_rows_match_original_lookup_with_images_and_empty_text() 
 #[test]
 fn parsed_mixed_direction_epub_shows_one_heading_with_original_offsets() {
     let bytes = include_bytes!(
-        "../../../benchmarks/results/android-bidi-clock-joint/mixed-bidi-fixture.epub"
+        "fixtures/mixed-bidi.epub"
     );
     let book = reader_epub::parse_epub(bytes).unwrap();
     let chapter = &book.chapters[0];

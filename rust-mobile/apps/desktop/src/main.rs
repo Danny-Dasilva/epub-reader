@@ -5460,7 +5460,7 @@ mod reader_tests {
         let dir = std::env::temp_dir().join(format!("narrator-desktop-backup-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("backup.json");
-        let mut backup: serde_json::Value = serde_json::from_slice(include_bytes!("../../../benchmarks/results/android-import-appearance-open-book-2026-11-09/fixture.json")).unwrap();
+        let mut backup: serde_json::Value = serde_json::from_slice(include_bytes!("../fixtures/web-backup.json")).unwrap();
         backup["preferences"]["epub-reader-tts"] = serde_json::json!({"state":{"currentVoice":"sky-v3"}});
         std::fs::write(&path, serde_json::to_vec(&backup).unwrap()).unwrap();
         let library = super::Library::open(dir.join("library")).unwrap();
@@ -5732,7 +5732,7 @@ mod reader_tests {
     #[test]
     fn duplicate_title_reveals_one_real_heading_at_both_saved_positions() {
         let book = reader_epub::parse_epub(include_bytes!(
-            "../../../benchmarks/results/web-block-hierarchy/fixture.epub"
+            "../fixtures/block-hierarchy.epub"
         )).unwrap();
         let chapter = &book.chapters[0];
         assert_eq!(chapter.sentences[0].text, "Typography.");
