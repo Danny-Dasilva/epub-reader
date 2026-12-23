@@ -31,7 +31,9 @@ public final class AppUpdateReceiver extends BroadcastReceiver {
         } else if (status == PackageInstaller.STATUS_FAILURE_ABORTED) {
             AppUpdate.installNeedsTap(context);
         } else if (status != PackageInstaller.STATUS_SUCCESS) {
-            AppUpdate.installFailed(context, intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE));
+            AppUpdate.installFailed(context, status == PackageInstaller.STATUS_FAILURE_STORAGE
+                    ? "This phone needs more free storage. Free some space and try again."
+                    : intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE));
         }
     }
 
