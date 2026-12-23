@@ -121,7 +121,7 @@
     @media(max-width:900px){.page-indicator{display:none}}
     .chapter-end{margin-top:3rem;padding-top:1rem;border-top:1px solid var(--border);text-align:center;font:.85rem/1.6 system-ui,sans-serif;color:var(--muted)}
     .chapter-end button{background:var(--text);color:var(--bg);padding-inline:1.25rem;font-weight:600}
-    .sentence{cursor:pointer;border-radius:.2rem;transition:background-color .2s ease}.sentence.selected{background:var(--selected)}.sentence.selected.audio-active{box-shadow:inset 0 -2px 0 var(--word-mark)}.sentence.audio-played:not(.selected){color:var(--muted)}
+    .sentence{cursor:pointer;border-radius:.2rem;transition:background-color .2s ease}.sentence.selected{background:var(--selected)}.sentence.selected.audio-active{box-shadow:inset 0 -2px 0 var(--word-mark)}:is(.sentence.audio-played,.sentence.silent):not(.selected){color:var(--muted)}.sentence.silent{cursor:auto}
     .sentence.audio-queued:not(.selected){background:rgba(249,115,22,.12)}:root[data-theme="dark"] .sentence.audio-queued:not(.selected){background:rgba(249,115,22,.16)}:root[data-theme="sepia"] .sentence.audio-queued:not(.selected){background:rgba(249,115,22,.14)}
     .sentence.audio-failed{background:rgba(239,68,68,.08)}:root[data-theme="dark"] .sentence.audio-failed{background:rgba(239,68,68,.12)}
     .sentence.audio-preparing:not(.selected){background:rgba(255,140,50,.10);animation:sentence-preparation 1.8s ease-in-out infinite}@keyframes sentence-preparation{0%,100%{background:rgba(255,140,50,.08)}50%{background:rgba(255,140,50,.18)}}@media(prefers-reduced-motion:reduce){.sentence.audio-preparing:not(.selected){animation:none}.sentence{transition:none}}

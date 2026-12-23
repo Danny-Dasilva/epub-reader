@@ -485,6 +485,10 @@ impl LineWrapper {
         // `⋯` character is special used in Zed, to keep this at the end of the line.
         matches!(c, '⋯') ||
 
+        // Raised and lowered numbers and note markers belong to the word they follow
+        // (UAX #14 classes them AL/AI), so `word¹²` never splits inside the marker.
+        matches!(c, '¹' | '²' | '³' | '\u{2070}'..='\u{209C}' | '†' | '‡' | '*') ||
+
         // Non-breaking glue characters
         matches!(c, '\u{202F}' | '\u{00A0}' | '\u{2011}')
     }
@@ -1162,6 +1166,8 @@ mod tests {
         assert_word("see)");
         assert_word("quoted”");
         assert_word("well…");
+        assert_word("noted¹²");
+        assert_word("noted⁴⁵†");
 
         // Space
         assert_not_word("foo bar");

@@ -17,7 +17,7 @@ impl SaveSchedule {
 
     pub fn due(&mut self, now: Instant, paused: bool, completion_due: bool) -> bool {
         self.pending |= (paused && !self.was_paused) || completion_due
-            || now.saturating_duration_since(self.last_success) >= Duration::from_secs(15);
+            || now.saturating_duration_since(self.last_success) >= Duration::from_secs(5);
         self.was_paused = paused;
         self.pending && now >= self.next_attempt
     }
@@ -112,7 +112,7 @@ mod tests {
         assert!(schedule.due(now + Duration::from_secs(2), true, false));
         schedule.attempted(now + Duration::from_secs(2), true);
         assert!(!schedule.due(now + Duration::from_secs(3), true, false));
-        assert!(schedule.due(now + Duration::from_secs(17), true, false));
+        assert!(schedule.due(now + Duration::from_secs(7), true, false));
     }
 
     #[test]

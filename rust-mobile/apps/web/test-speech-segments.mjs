@@ -76,3 +76,14 @@ test('completion distinguishes unread supplementary material from the book end',
   assert.equal(bookCompletionLabel(layout, 2, true), 'Book complete');
   assert.equal(bookCompletionLabel(layout, 3, true), null);
 });
+
+test('silent text is shown but not narrated, and keeps word positions', () => {
+  const book = { chapters: [{ title: 'One', plainText: 'x', sentences: [
+    { text: 'The word¹ ends.', spoken: 'The word   ends.', startIndex: 0 },
+    { text: '¹ A note.', spoken: '' },
+    { text: 'More.' },
+  ] }] };
+  assert.deepEqual([...narrationSentenceIterator(book, 0, 0)].map(({ start, text }) => [start, text]),
+    [[0, 'The word   ends.'], [2, 'More.']]);
+  assert.equal(narrationSegments(book, 0, 0)[0].text, 'The word   ends. More.');
+});

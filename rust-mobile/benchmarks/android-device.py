@@ -279,7 +279,7 @@ def broadcast(options, run_id, command, remote_path="", fixture_sha=""):
     if command == "run":
         if not re.fullmatch(r"narrator-bench-[0-9a-f]{32}\.epub", remote_path) or not re.fullmatch(r"[0-9a-f]{64}", fixture_sha):
             raise BenchmarkError("invalid benchmark fixture identity")
-        if options.model not in ("phonon", "leokani", "paradee", "chotu"):
+        if options.model not in ("phonon", "leokani", "paradee", "mesm"):
             raise BenchmarkError("invalid benchmark model")
         args += ["--es", "fixture_path", remote_path, "--es", "fixture_sha256", fixture_sha,
                  "--es", "model", options.model]
@@ -541,7 +541,7 @@ def main():
     parser.add_argument("--mode", choices=["both", "native", "web"], default="both")
     parser.add_argument("--trials", type=int, default=3)
     parser.add_argument("--timeout", type=int, default=180)
-    parser.add_argument("--model", choices=["phonon", "leokani", "paradee", "chotu"], default="phonon")
+    parser.add_argument("--model", choices=["phonon", "leokani", "paradee", "mesm"], default="phonon")
     parser.add_argument("--expect-cold-align-overlap", action="store_true",
                         help="require experimental cold-align load instrumentation (Phonon only)")
     parser.add_argument("--wait-for-underruns", action="store_true",

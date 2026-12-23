@@ -266,7 +266,7 @@ impl Handle {
     pub fn activate(&self) { let _ = self.activation.try_send(true); }
     pub fn running(&self) -> bool { self.alive.load(Ordering::Acquire) }
     pub fn uses_phonon(&self) -> bool { self.running() && self.voice.voice == Voice::Phonon }
-    pub fn uses_leokani(&self) -> bool { self.running() && self.voice.voice == Voice::Leokani }
+    pub fn times_own_words(&self) -> bool { self.running() && self.voice.voice.model_word_timing() }
 
     pub fn set_playback_speed(&self, percent: u32) {
         let fast = percent >= 150;
@@ -723,15 +723,15 @@ pub fn start(book: Arc<Book>, chapter: usize, start: usize, speed: u32, preferen
                     if let Some(outcome) = restore(&key, rate, generation) { return Ok(outcome); }
                     let paradee_nonverbal = selected.is_waveform() && reader_tts::paradee::is_nonverbal(item.text);
                     let words = if worker_alignment.is_some() && !paradee_nonverbal {
-                        let transcript = if selected.paradee_speaker().is_some() {
-                            reader_tts::paradee::spoken_words(item.text).map_err(|error| error.to_string())
-                        } else { reader_tts::transcript::normalize_with_source_ranges(item.text) };
-                        let words = transcript?.into_iter().map(|word| reader_align::SpokenWord {
-                                spoken: word.spoken, source: word.source,
-                            }).collect::<Vec<_>>();
+                        let words = alignment_transcript(selected.is_waveform(), item.text)?;
                         if words.is_empty() { return Ok(schedule::Outcome::Unavailable); }
                         words
                     } else { Vec::new() };
+                    // The aligner accepts at most 20 seconds; voices with
+                    // their own timings are bounded only by the cache.
+                    let max_samples = if selected.model_word_timing() { SENTENCE_CACHE_BUDGET / std::mem::size_of::<f32>() }
+                        else { 24_000 * 20 };
+                    let mut own_words = Vec::new();
                     let mut pcm = Vec::new();
                     let mut rejected = false;
                     let mut oversized = None;
@@ -741,7 +741,7 @@ pub fn start(book: Arc<Book>, chapter: usize, start: usize, speed: u32, preferen
                         if !worker_alive.load(Ordering::Acquire) {
                             return false;
                         }
-                        if pcm.len().checked_add(chunk.len()).is_none_or(|len| len > 24_000 * 20) {
+                        if pcm.len().checked_add(chunk.len()).is_none_or(|len| len > max_samples) {
                             oversized = Some(oversized_audio(&pcm, chunk, rate));
                             return false;
                         }
@@ -756,9 +756,9 @@ pub fn start(book: Arc<Book>, chapter: usize, start: usize, speed: u32, preferen
                         VoiceEngine::Phonon(engine) => engine.stream(item.text, receive_pcm)
                             .map_err(|error| error.to_string())?,
                         VoiceEngine::Waveform(engine) => {
-                            let samples = engine.synthesize(item.text, speed as f32 / 100.)
-                                .map_err(|error| error.to_string())?;
-                            receive_pcm(&samples);
+                            let speech = engine.synthesize(item.text, speed as f32 / 100.)?;
+                            receive_pcm(&speech.pcm);
+                            own_words = model_words(&speech.words, chapter, item.source_offset, 0);
                         }
                         _ => unreachable!("only waveform voices reach this path"),
                     }
@@ -771,7 +771,7 @@ pub fn start(book: Arc<Book>, chapter: usize, start: usize, speed: u32, preferen
                         if voice_key(selected, &paths).ok().as_ref() != Some(voice.as_ref()) {
                             return Ok(schedule::Outcome::Unavailable);
                         }
-                        return Ok(cache_outcome(cache_sentence(generation, key, rate, &pcm, &[], item.text, item.source_offset, &worker_alive, Some(cache_focus), None, cache_disk.as_ref())));
+                        return Ok(cache_outcome(cache_sentence(generation, key, rate, &pcm, &own_words, item.text, item.source_offset, &worker_alive, Some(cache_focus), None, cache_disk.as_ref())));
                     };
                     // Playback acquires PLAYBACK before ALIGNER; never wait for
                     // alignment while holding the voice lock on a busy system.

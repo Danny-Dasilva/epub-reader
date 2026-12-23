@@ -8,9 +8,10 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsAnimation;
 import java.util.List;
 
-/** App-level IME occlusion updates for Android API 30 and later. */
+/** App-level IME occlusion and status bar updates for Android API 30 and later. */
 final class ImeViewportProbe {
     private static native void nativeImeHeight(float logicalPixels);
+    private static native void nativeTopInset(float logicalPixels);
 
     static void install(Activity activity) {
         if (Build.VERSION.SDK_INT < 30) return;
@@ -21,8 +22,9 @@ final class ImeViewportProbe {
 
     private static final class Api30 {
         static void install(Activity activity, boolean trace) {
-            View content = activity.findViewById(android.R.id.content);
-            if (content == null) return;
+            // The reader draws the whole window, so follow the window's root view.
+            // Before Android 15 its content view is already inset, and hears nothing.
+            View content = activity.getWindow().getDecorView();
             ImeAnimationGate gate = new ImeAnimationGate();
             ImeInsetDeduplicator samples = new ImeInsetDeduplicator();
             content.setWindowInsetsAnimationCallback(new WindowInsetsAnimation.Callback(
@@ -72,9 +74,13 @@ final class ImeViewportProbe {
             if (trace) android.util.Log.i("NarratorImeViewport", "geometry viewTop=" + position[1]
                     + " viewHeight=" + view.getHeight() + " windowBottom=" + window.bottom
                     + " imeBottom=" + bottom + " overlap=" + occlusion);
-            float logicalPixels = occlusion / view.getResources().getDisplayMetrics().density;
-            if (!samples.changed(logicalPixels)) return;
+            float density = view.getResources().getDisplayMetrics().density;
+            float logicalPixels = occlusion / density;
+            int top = insets.getInsets(WindowInsets.Type.statusBars()
+                    | WindowInsets.Type.displayCutout()).top;
             try {
+                nativeTopInset(Math.max(0, top - (position[1] - window.top)) / density);
+                if (!samples.changed(logicalPixels)) return;
                 nativeImeHeight(logicalPixels);
             } catch (UnsatisfiedLinkError ignored) {
                 // Custom builds may omit the reader IME viewport feature.

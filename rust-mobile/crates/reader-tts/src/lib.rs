@@ -95,7 +95,10 @@ pub mod chunking;
 
 #[cfg(feature = "kale")]
 pub mod kale;
+mod lexicon;
+pub mod model_timing;
 pub mod paradee;
-pub mod chotu;
+pub mod mesm;
 mod paradee_frontend;
+mod spoken_forms;
 pub use paradee::Paradee;

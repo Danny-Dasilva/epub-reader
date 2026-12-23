@@ -8,32 +8,53 @@ use std::ops::Range;
 /// True only for the synthetic title immediately followed by the same real
 /// heading. Display clients may hide the synthetic copy while retaining source
 /// offsets and the real heading; ambiguous cases remain unchanged.
+///
+/// A short line such as "Chapter 6" may stand between the two.
+///
+/// A title that is only a numbered filename, such as "00.front matter", is
+/// hidden in the same way: it is not part of the book's text.
 pub fn first_title_is_duplicate(chapter: &Chapter) -> bool {
     let [first, second, ..] = chapter.sentences.as_slice() else {
         return false;
     };
     let title = chapter.title.as_str();
+    let body = super::title_prefix(title).len();
+    if first.block_type.is_none() && first.start_index == 0 && second.start_index == body
+        && title.starts_with(|c: char| c.is_ascii_digit()) && super::numbered_filename_title(title, &chapter.href) {
+        return true;
+    }
     !title.is_empty()
-        && chapter.plain_text.starts_with(title)
         && first.start_index == 0
         && first.block_type.is_none()
         && (first.text == super::title_prefix(title).trim_end()
             || first.text == format!("{title}."))
-        && second.text == title
-        && second.block_type.as_deref() == Some("heading")
-        && second.is_block_start
+        && title_heading(chapter).is_some_and(|heading| {
+            let heading = &chapter.sentences[heading];
+            heading.start_index <= body + 1 || heading.start_index - body <= 40
+        })
+}
+
+/// The heading near the top of the chapter that repeats its title.
+pub fn title_heading(chapter: &Chapter) -> Option<usize> {
+    chapter.sentences.iter().enumerate().skip(1).take(3).find(|(_, sentence)| sentence.block_type.as_deref() == Some("heading")
+        && sentence.is_block_start && (sentence.text == chapter.title
+            // A note marker on the heading is not part of the title.
+            || (sentence.spoken.is_some() && super::clean(&sentence.without_markers()) == chapter.title))).map(|(index, _)| index)
 }
 
 /// Check a stored sentence without constructing a cursor or scanning the
 /// preceding text for byte offsets. Explicitly opened supplementary chapters
 /// use the same within-chapter rule as linear chapters.
 pub fn is_spoken_sentence(chapter: &Chapter, sentence: usize) -> bool {
-    chapter.sentences.get(sentence).is_some()
+    chapter.sentences.get(sentence).is_some_and(|sentence| !sentence.is_silent())
         && (sentence != 0 || !first_title_is_duplicate(chapter))
 }
 
-/// First spoken sentence at or after a stored index in this chapter, without
-/// computing byte offsets or advancing into a later chapter.
+/// Just past the last sentence that is read out. Notes often close a chapter.
+pub fn spoken_end(chapter: &Chapter) -> usize {
+    chapter.sentences.iter().rposition(|sentence| !sentence.is_silent()).map_or(chapter.sentences.len(), |last| last + 1)
+}
+
 /// A spoken sentence followed immediately by another one in the same paragraph.
 pub fn continues_paragraph(chapter: &Chapter, sentence: usize) -> bool {
     let Some([current, next, ..]) = chapter.sentences.get(sentence..) else { return false; };
@@ -43,10 +64,10 @@ pub fn continues_paragraph(chapter: &Chapter, sentence: usize) -> bool {
         && is_spoken_sentence(chapter, sentence + 1)
 }
 
+/// First spoken sentence at or after a stored index in this chapter, without
+/// computing byte offsets or advancing into a later chapter.
 pub fn next_spoken_sentence_in_chapter(chapter: &Chapter, start: usize) -> Option<usize> {
-    if is_spoken_sentence(chapter, start) { Some(start) }
-    else if start == 0 && first_title_is_duplicate(chapter) { Some(1) }
-    else { None }
+    (start..chapter.sentences.len()).find(|&sentence| is_spoken_sentence(chapter, sentence))
 }
 
 /// Step through the same visible sentences and chapters as the reading view.
@@ -64,19 +85,17 @@ pub fn adjacent_reading_sentence(
     let first = usize::from(selected <= 1 && first_title_is_duplicate(current));
     let selected = selected.max(first);
     if forward {
-        if selected + 1 < count {
-            return Some((chapter, selected + 1));
+        if let Some(next) = next_spoken_sentence_in_chapter(current, selected + 1) {
+            return Some((chapter, next));
         }
         return book.chapters.iter().enumerate().skip(chapter + 1).find_map(|(index, item)| {
             next_spoken_sentence_in_chapter(item, 0).map(|sentence| (index, sentence))
         });
     }
-    if selected > first {
-        return Some((chapter, selected - 1));
-    }
-    book.chapters[..chapter].iter().enumerate().rev().find_map(|(index, item)| {
-        item.sentences.len().checked_sub(1).map(|sentence| (index, sentence))
-    })
+    let last_spoken = |item: &Chapter, end: usize| (0..end).rev().find(|&sentence| is_spoken_sentence(item, sentence));
+    last_spoken(current, selected).map(|sentence| (chapter, sentence)).or_else(||
+        book.chapters[..chapter].iter().enumerate().rev().find_map(|(index, item)|
+            last_spoken(item, item.sentences.len()).map(|sentence| (index, sentence))))
 }
 
 /// Sentence counts for the same traversal used by narration. The explicitly
@@ -91,9 +110,9 @@ pub struct SpeechCounts {
 }
 
 pub fn chapter_speech_counts(chapter: &Chapter, before: usize) -> (usize, usize) {
-    let skip = usize::from(first_title_is_duplicate(chapter));
-    let total = chapter.sentences.len().saturating_sub(skip);
-    (before.saturating_sub(skip).min(total), total)
+    let title = usize::from(first_title_is_duplicate(chapter));
+    let spoken = |end: usize| chapter.sentences.iter().take(end).skip(title).filter(|sentence| !sentence.is_silent()).count();
+    (spoken(before), spoken(chapter.sentences.len()))
 }
 
 pub fn speech_counts(book: &Book, chapter_index: usize, before: usize) -> Option<SpeechCounts> {
@@ -113,12 +132,17 @@ pub fn speech_counts(book: &Book, chapter_index: usize, before: usize) -> Option
 pub struct SpeechIndex { chapters: Vec<SpeechIndexChapter>, book_total: usize }
 
 struct SpeechIndexChapter {
-    skip: usize,
+    /// Spoken sentences before each stored index, ending with the total.
+    spoken: std::sync::Arc<[u32]>,
     total: usize,
     later_linear: usize,
     earlier_all: usize,
     text_bytes: Option<Vec<usize>>,
     later_linear_text_bytes: usize,
+}
+
+impl SpeechIndexChapter {
+    fn before(&self, sentence: usize) -> usize { self.spoken[sentence.min(self.spoken.len() - 1)] as usize }
 }
 
 impl SpeechIndex {
@@ -135,20 +159,23 @@ impl SpeechIndex {
         let mut later_linear_text_bytes = 0usize;
         let mut chapters = Vec::with_capacity(book.chapters.len());
         for chapter in book.chapters.iter().rev() {
-            let skip = usize::from(first_title_is_duplicate(chapter));
-            let total = chapter.sentences.len().saturating_sub(skip);
-            let text_bytes = index_text.then(|| {
-                let mut prefixes = Vec::with_capacity(total + 1);
-                let mut bytes = 0usize;
-                prefixes.push(bytes);
-                for sentence in chapter.sentences.iter().skip(skip) {
+            let title = usize::from(first_title_is_duplicate(chapter));
+            let mut spoken = Vec::with_capacity(chapter.sentences.len() + 1);
+            let mut text_bytes = index_text.then(|| Vec::with_capacity(chapter.sentences.len() + 1));
+            let (mut count, mut bytes) = (0u32, 0usize);
+            for (index, sentence) in chapter.sentences.iter().enumerate() {
+                spoken.push(count);
+                if let Some(prefixes) = &mut text_bytes { prefixes.push(bytes); }
+                if index >= title && !sentence.is_silent() {
+                    count += 1;
                     bytes = bytes.saturating_add(sentence.text.len());
-                    prefixes.push(bytes);
                 }
-                prefixes
-            });
+            }
+            spoken.push(count);
+            if let Some(prefixes) = &mut text_bytes { prefixes.push(bytes); }
+            let total = count as usize;
             let chapter_text_bytes = text_bytes.as_ref().and_then(|prefixes| prefixes.last()).copied().unwrap_or(0);
-            chapters.push(SpeechIndexChapter { skip, total, later_linear, earlier_all: 0, text_bytes, later_linear_text_bytes });
+            chapters.push(SpeechIndexChapter { spoken: spoken.into(), total, later_linear, earlier_all: 0, text_bytes, later_linear_text_bytes });
             if chapter.linear {
                 later_linear = later_linear.saturating_add(total);
                 later_linear_text_bytes = later_linear_text_bytes.saturating_add(chapter_text_bytes);
@@ -163,12 +190,18 @@ impl SpeechIndex {
         Self { chapters, book_total }
     }
 
+    /// How many sentences are read out before each stored one, and in total at the
+    /// end. `None` when the chapter has nothing to read.
+    pub fn spoken_before(&self, chapter: usize) -> Option<std::sync::Arc<[u32]>> {
+        self.chapters.get(chapter).filter(|chapter| chapter.total > 0).map(|chapter| chapter.spoken.clone())
+    }
+
     /// Length of spoken text in stored sentence coordinates.
     pub fn text_bytes(&self, chapter: usize, range: Range<usize>) -> Option<usize> {
         let chapter = self.chapters.get(chapter)?;
         let prefixes = chapter.text_bytes.as_ref()?;
-        let start = range.start.saturating_sub(chapter.skip).min(chapter.total);
-        let end = range.end.saturating_sub(chapter.skip).min(chapter.total);
+        let start = range.start.min(prefixes.len() - 1);
+        let end = range.end.min(prefixes.len() - 1);
         Some(prefixes[end].saturating_sub(prefixes[start]))
     }
 
@@ -179,7 +212,7 @@ impl SpeechIndex {
 
     pub fn counts(&self, chapter: usize, before: usize) -> Option<SpeechCounts> {
         let chapter = self.chapters.get(chapter)?;
-        let chapter_before = before.saturating_sub(chapter.skip).min(chapter.total);
+        let chapter_before = chapter.before(before);
         Some(SpeechCounts {
             chapter_before,
             chapter_total: chapter.total,
@@ -191,7 +224,7 @@ impl SpeechIndex {
     /// selectable non-linear chapters. Hidden duplicate titles are excluded.
     pub fn book_position(&self, chapter: usize, before: usize) -> Option<(usize, usize)> {
         let chapter = self.chapters.get(chapter)?;
-        let chapter_before = before.saturating_sub(chapter.skip).min(chapter.total);
+        let chapter_before = chapter.before(before);
         Some((chapter.earlier_all.saturating_add(chapter_before).min(self.book_total), self.book_total))
     }
 }
@@ -230,7 +263,7 @@ impl<'a> ChapterSpeechLookup<'a> {
     /// advance into the next item; callers can safely reject that ticket.
     pub fn get(&self, sentence: usize) -> Option<SpeechSentence<'a>> {
         if sentence == 0 && self.skip_title { return None; }
-        let text = &self.chapter.sentences.get(sentence)?.text;
+        let text = self.chapter.sentences.get(sentence).filter(|sentence| !sentence.is_silent())?.spoken();
         Some(SpeechSentence { text, source_offset: *self.starts.get(sentence)?,
             chapter: self.chapter_index, sentence })
     }
@@ -290,7 +323,7 @@ impl<'a> Iterator for SpeechCursor<'a> {
                     continue;
                 }
                 let item = SpeechSentence {
-                    text: &sentence.text,
+                    text: sentence.spoken(),
                     source_offset: self.source_offset,
                     chapter: self.chapter,
                     sentence: self.sentence,
@@ -321,7 +354,7 @@ mod tests {
             block_type: None,
             block_level: None,
             is_block_start: false,
-            is_block_end: false,
+            is_block_end: false, spoken: None,
         }
     }
     fn chapter(sentences: &[&str]) -> Chapter {
@@ -384,6 +417,7 @@ mod tests {
     }
     fn book() -> Book {
         Book {
+            navigation: Default::default(),
             id: String::new(),
             title: String::new(),
             author: String::new(),

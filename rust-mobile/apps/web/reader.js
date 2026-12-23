@@ -1,7 +1,7 @@
 import { fingerprint, listBooks, listPreparedSpeechKeys, onPreparedSpeechEvicted, readBook, readBookEntry, readBookCover, readPreparedSpeechEntry, removeBook, saveBook, savePosition, savePreparedSpeech } from './storage.js';
 import { SpeechPlayer, formatVoiceProgress, voiceProgressPercent } from './speech.js';
 import { SleepTimer } from './sleep.js';
-import { bookCompletionLabel, bookPercent, bookSentenceLayout, narrationSentenceIterator, startsWithDuplicateTitle } from './speech-segments.js';
+import { bookCompletionLabel, bookPercent, bookSentenceLayout, narrated, narrationSentenceIterator, startsWithDuplicateTitle } from './speech-segments.js';
 import { isVisibleSegment, setSpokenWord } from './word-highlight.js';
 import { formatRuns } from './format-runs.js';
 import { chapterAudioStateAt, chapterPercent, chapterStateAt, chapterStateColor, chapterStateLabel, recordPreparedSentence, summarizeChapterTrack } from './timeline.js';
@@ -512,7 +512,7 @@ function clearPreparedAudio() {
 
 function noteRetained(segment) {
   if (!book?.chapters[segment?.chapter]?.sentences[segment?.start] ||
-      book.chapters[segment.chapter].sentences[segment.start].text !== segment.text) return;
+      narrated(book.chapters[segment.chapter].sentences[segment.start]) !== segment.text) return;
   if (!retainedByChapter.has(segment.chapter)) retainedByChapter.set(segment.chapter, new Set());
   retainedByChapter.get(segment.chapter).add(segment.start);
   notePrepared(segment);
@@ -525,7 +525,8 @@ function notePrepared(segment) {
 }
 
 function noteSaved(bookId, segment, key, frames, asr = false) {
-  if (bookId !== currentId || !segment?.text || book?.chapters[segment.chapter]?.sentences[segment.start]?.text !== segment.text) return;
+  if (bookId !== currentId || !segment?.text || !book?.chapters[segment.chapter]?.sentences[segment.start] ||
+      narrated(book.chapters[segment.chapter].sentences[segment.start]) !== segment.text) return;
   const selectedVoice = voice.value;
   const speed = speech.generationSpeed(selectedVoice);
   const timed = key === preparedKey(selectedVoice, segment.text, true, speed);
@@ -571,7 +572,7 @@ function savedAudioInChapter(index, hidden, retained) {
 
 function noteAsrAligned(segment) {
   const chapter = book?.chapters[segment.chapter];
-  if (!chapter || chapter.sentences[segment.start]?.text !== segment.text ||
+  if (!chapter?.sentences[segment.start] || narrated(chapter.sentences[segment.start]) !== segment.text ||
       segment.start < Number(startsWithDuplicateTitle(chapter))) return;
   if (!alignedByChapter.has(segment.chapter)) alignedByChapter.set(segment.chapter, new Set());
   alignedByChapter.get(segment.chapter).add(segment.start);
@@ -599,7 +600,7 @@ function retainedAudioInChapter(index, chapterData, hidden) {
   const tracked = retainedByChapter.get(index);
   for (const start of tracked ?? []) {
     const sentence = chapterData?.sentences[start];
-    if (start >= hidden && sentence && speech.hasPrepared(selectedVoice, sentence.text, wordMode.checked)) {
+    if (start >= hidden && sentence && speech.hasPrepared(selectedVoice, narrated(sentence), wordMode.checked)) {
       retained.add(start - hidden);
     } else tracked.delete(start);
   }
@@ -625,7 +626,7 @@ function knownChapterDurations(index, chapterData, hidden) {
     const sentence = chapterData.sentences[start];
     if (start < hidden || !sentence) continue;
     // Playback checks the working cache before it restores a saved entry.
-    const seconds = speech.preparedDuration(selectedVoice, sentence.text, aligned);
+    const seconds = speech.preparedDuration(selectedVoice, narrated(sentence), aligned);
     if (seconds !== null) known.set(start - hidden, { seconds });
   }
   for (const [start, duration] of playbackDurations.get(index) ?? []) {
@@ -685,10 +686,10 @@ function startChapterPreparation() {
   preloadStart = start;
   if (start >= current.sentences.length) { updateTimeline(); return; }
   for (let sentence = hidden; sentence < start; sentence++) {
-    if (current.sentences[sentence].text) preloadRemaining++;
+    if (narrated(current.sentences[sentence])) preloadRemaining++;
   }
   for (let sentence = start; sentence < current.sentences.length; sentence++) {
-    if (current.sentences[sentence].text) {
+    if (narrated(current.sentences[sentence])) {
       preloadRemaining++;
       const last = preloadWaiting.at(-1);
       if (last && last[1] === sentence) last[1]++;
@@ -699,11 +700,11 @@ function startChapterPreparation() {
   updateTimeline();
   function* segments() {
     for (let sentence = start; sentence < current.sentences.length; sentence++) {
-      const text = current.sentences[sentence].text;
+      const text = narrated(current.sentences[sentence]);
       if (text) yield { chapter: index, start: sentence, text };
     }
     for (let sentence = hidden; sentence < start; sentence++) {
-      const text = current.sentences[sentence].text;
+      const text = narrated(current.sentences[sentence]);
       if (text) yield { chapter: index, start: sentence, text, spareCapacityOnly: true };
     }
   }
@@ -965,7 +966,7 @@ function updateTimeline(preview = timelinePreview) {
     if (index < selected) retainedBeforePlayhead++;
     if (index <= selected) continue;
     readyAhead++;
-    if (wordMode.checked && speech.hasPreparedAsr(voice.value, currentChapter.sentences[source].text)) aligned.add(index);
+    if (wordMode.checked && speech.hasPreparedAsr(voice.value, narrated(currentChapter.sentences[source]))) aligned.add(index);
   }
   for (const [key, segment] of queuedSegments) {
     const index = segment.start - hidden;
@@ -1047,7 +1048,7 @@ function updateTimeline(preview = timelinePreview) {
   const selectedQueueKey = speaking && selectedAudioNotPresenting && previewingSelected
     ? segmentKey({ chapter: chapterIndex, start: selected + hidden }) : null;
   const queuedSelection = selectedQueueKey === null ? null : queuedSegments.get(selectedQueueKey);
-  const retainedState = index => wordMode.checked && speech.hasPreparedAsr(voice.value, currentChapter.sentences[index + hidden].text)
+  const retainedState = index => wordMode.checked && speech.hasPreparedAsr(voice.value, narrated(currentChapter.sentences[index + hidden]))
     ? 'Aligned' : 'Retained';
   const seekStateAt = index => {
     if (index === selected && currentFailed) return 'Could not speak';
@@ -1071,7 +1072,7 @@ function updateTimeline(preview = timelinePreview) {
   const seekLabelAt = (index, state) => {
     if (state === 'Saved audio' && wordMode.checked) {
       const start = index + hidden;
-      const key = preparedKey(voice.value, currentChapter.sentences[start].text, true, speech.generationSpeed(voice.value));
+      const key = preparedKey(voice.value, narrated(currentChapter.sentences[start]), true, speech.generationSpeed(voice.value));
       const entry = savedByChapter.get(chapterIndex)?.get(key);
       if (entry?.asr && entry.starts.has(start)) return 'Saved audio, ASR Ready';
     }
@@ -2741,7 +2742,10 @@ function showChapter(index, followPlayback = false, initialSentence = 0, restori
       if (playedByChapter.get(index)?.has(i)) span.classList.add('audio-played');
       span.tabIndex = 0;
       if (i === currentSentence) span.classList.add('selected');
+      // Notes, tables and listings are shown but never read aloud.
+      if (!narrated(ch.sentences[i])) span.classList.add('silent');
       const select = () => {
+        if (span.classList.contains('silent')) return;
         stopSpeech();
         currentSentence = i;
         chapterCompleted = false;

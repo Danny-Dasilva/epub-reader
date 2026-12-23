@@ -1,7 +1,7 @@
-//! Bounded settings chapter rows without changing source chapter indexes.
+//! Bounded contents rows. Only very long lists need a second page.
 use std::ops::Range;
 
-pub const PAGE_SIZE: usize = 50;
+pub const PAGE_SIZE: usize = 200;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Page {
@@ -27,12 +27,12 @@ mod tests {
     #[test]
     fn bounds_and_clamps_pages_without_losing_chapters() {
         assert_eq!(page(0, 99), Page { index: 0, count: 0, chapters: 0..0 });
-        assert_eq!(page(50, 1).chapters, 0..50);
-        assert_eq!(page(51, 1).chapters, 50..51);
-        assert_eq!(page(123, 1).chapters, 50..100);
-        assert_eq!(page(123, usize::MAX), Page { index: 2, count: 3, chapters: 100..123 });
-        assert_eq!(for_chapter(123, 115).chapters, 100..123);
-        assert_eq!(for_chapter(123, usize::MAX).chapters, 100..123);
+        assert_eq!(page(200, 1).chapters, 0..200);
+        assert_eq!(page(201, 1).chapters, 200..201);
+        assert_eq!(page(523, 1).chapters, 200..400);
+        assert_eq!(page(523, usize::MAX), Page { index: 2, count: 3, chapters: 400..523 });
+        assert_eq!(for_chapter(523, 415).chapters, 400..523);
+        assert_eq!(for_chapter(523, usize::MAX).chapters, 400..523);
         assert_eq!(page(usize::MAX, usize::MAX).chapters.end, usize::MAX);
     }
     #[test]

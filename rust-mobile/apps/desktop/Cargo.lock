@@ -5406,11 +5406,13 @@ dependencies = [
 name = "reader-tts"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "flate2",
  "libloading 0.9.0",
  "ort",
  "ptts",
  "rustfft",
+ "serde",
  "serde_json",
  "sha2",
  "unicode-normalization-alignments",

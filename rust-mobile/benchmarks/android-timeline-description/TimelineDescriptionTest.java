@@ -76,6 +76,15 @@ public final class TimelineDescriptionTest extends UiAutomatorTestCase {
                 || new UiObject(new UiSelector().description(expected)).exists();
     }
 
+    private static boolean waitForPlaybackStatus(Transport transport, String expected) {
+        long deadline = System.currentTimeMillis() + 5000;
+        do {
+            if (hasPlaybackStatus(transport, expected)) return true;
+            android.os.SystemClock.sleep(100);
+        } while (System.currentTimeMillis() < deadline);
+        return false;
+    }
+
     private static void checkDescription(AccessibilityNodeInfo node, int expected) {
         if (node == null || node.getRangeInfo() == null) throw new AssertionError("missing slider range");
         if (node.getRangeInfo().getCurrent() != expected) throw new AssertionError("unexpected slider value");
@@ -502,7 +511,7 @@ public final class TimelineDescriptionTest extends UiAutomatorTestCase {
         if (pausedNode == null) {
             throw new AssertionError("could not pause with prepared work still pending: " + description);
         }
-        if (!new UiObject(new UiSelector().description("Paused.")).waitForExists(5000)) {
+        if (!waitForPlaybackStatus(new Transport("Resume playback"), "Paused.")) {
             throw new AssertionError("paused state or Resume action missing");
         }
         Rect book = new UiObject(new UiSelector().description("Book text")).getVisibleBounds();
@@ -805,8 +814,8 @@ public final class TimelineDescriptionTest extends UiAutomatorTestCase {
     public void testCompactPauseNotice() throws Exception {
         Transport pause = new Transport("Pause playback");
         if (!pause.click() || !new UiObject(new UiSelector().description("Resume playback")).waitForExists(5000)
-                || !new UiObject(new UiSelector().description("Paused.")).waitForExists(5000)) {
-            throw new AssertionError("the resumed transport or visible pause status disappeared");
+                || !waitForPlaybackStatus(new Transport("Resume playback"), "Paused.")) {
+            throw new AssertionError("the resumed transport or its pause status disappeared");
         }
         System.out.println("PASS paused narration still has an explicit notice and a Resume action");
     }

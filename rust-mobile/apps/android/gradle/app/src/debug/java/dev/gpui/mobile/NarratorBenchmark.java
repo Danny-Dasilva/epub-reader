@@ -109,7 +109,7 @@ public final class NarratorBenchmark extends BroadcastReceiver {
             if (name == null || !name.matches("narrator-bench-[0-9a-f]{32}\\.epub") ||
                 sha == null || !sha.matches("[0-9a-f]{64}") ||
                 !("phonon".equals(model) || "leokani".equals(model) || "paradee".equals(model) ||
-                  "chotu".equals(model) || "sky".equals(model))) return;
+                  "mesm".equals(model) || "sky".equals(model))) return;
             File fixture = new File(context.getFilesDir(), name);
             if (!fixture.isFile() || fixture.length() > 100L * 1024L * 1024L) return;
             JSONObject request = new JSONObject().put("run_id", run)

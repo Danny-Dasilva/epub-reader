@@ -6190,12 +6190,14 @@ name = "reader-tts"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "cc",
  "flate2",
  "libloading 0.9.0",
  "ort",
  "ptts",
  "rquickjs",
  "rustfft",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "unicode-normalization-alignments",

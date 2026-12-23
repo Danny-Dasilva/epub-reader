@@ -20,15 +20,105 @@ pub struct Match {
     pub bytes: Range<usize>,
 }
 
+struct Haystack {
+    // ASCII lowercasing preserves byte offsets, so no source copy is needed.
+    // Non-ASCII may expand or change byte lengths and still needs mapping.
+    original: Option<String>,
+    lowered: String,
+}
+
+impl Haystack {
+    fn new(text: &str) -> Self {
+        let lowered = if text.is_ascii() {
+            text.to_ascii_lowercase()
+        } else {
+            let contextual = text.to_lowercase();
+            let per_char: String = text.chars().flat_map(char::to_lowercase).collect();
+            // Contextual lowercase can select a different character
+            // (e.g. Greek final sigma); mapping is valid when lengths match.
+            if contextual.len() == per_char.len() { contextual } else { per_char }
+        };
+        Self { original: (!text.is_ascii()).then(|| text.to_owned()), lowered }
+    }
+
+    fn hits<'a>(&'a self, query: &'a str) -> Hits<'a> {
+        Hits { lowered: &self.lowered, query, offset: 0, mapper: self.original.as_deref().map(OriginalRangeMapper::new) }
+    }
+}
+
+/// Overlapping matches in one text, as ranges of the original.
+struct Hits<'a> { lowered: &'a str, query: &'a str, offset: usize, mapper: Option<OriginalRangeMapper<'a>> }
+
+impl Hits<'_> {
+    fn done(&self) -> bool { self.offset >= self.lowered.len() }
+}
+
+impl Iterator for Hits<'_> {
+    type Item = Range<usize>;
+    fn next(&mut self) -> Option<Range<usize>> {
+        let start = self.offset + self.lowered.get(self.offset..)?.find(self.query)?;
+        let end = start + self.query.len();
+        self.offset = start + self.lowered[start..].chars().next()?.len_utf8();
+        Some(self.mapper.as_mut().map_or(start..end, |mapper| mapper.range(start, end)))
+    }
+}
+
+struct Unmarked {
+    text: Haystack,
+    /// Where each piece left out was, and its length, in reading order.
+    cuts: Vec<(usize, usize)>,
+}
+
+impl Unmarked {
+    fn new(sentence: &reader_epub::Sentence) -> Option<Box<Self>> {
+        let source = &sentence.text;
+        let mut marks: Vec<_> = sentence.formatting.iter().filter(|span| span.kind == reader_epub::notes::MARKER)
+            .map(|span| (span.start_index, span.end_index)).collect();
+        if marks.is_empty() { return None; }
+        marks.sort_unstable();
+        let mut text = String::with_capacity(source.len());
+        let mut cuts = Vec::with_capacity(marks.len());
+        let mut from = 0;
+        for (start, mut end) in marks {
+            let start = start.max(from);
+            if start >= end { continue; }
+            text.push_str(source.get(from..start)?);
+            // "word ¹ next" has a space on both sides of the marker.
+            if text.is_empty() || text.ends_with(char::is_whitespace) {
+                let rest = source.get(end..)?;
+                end += rest.len() - rest.trim_start().len();
+            }
+            cuts.push((start, end - start));
+            from = end;
+        }
+        text.push_str(source.get(from..)?);
+        Some(Box::new(Self { text: Haystack::new(&text), cuts }))
+    }
+
+    /// Put back what was left out before a position. A match does not take in
+    /// a marker at either of its ends.
+    fn original(&self, range: Range<usize>) -> Range<usize> {
+        let map = |mut at: usize, is_end: bool| {
+            for &(cut, length) in &self.cuts {
+                if cut > at || (is_end && cut == at) { break; }
+                at += length;
+            }
+            at
+        };
+        map(range.start, false)..map(range.end, true)
+    }
+}
+
 struct SentenceIndex {
     chapter: usize,
     sentence: usize,
     id: String,
     page_number: usize,
-    // ASCII lowercasing preserves byte offsets, so no source copy is needed.
-    // Non-ASCII may expand or change byte lengths and still needs mapping.
-    original: Option<String>,
-    lowered: String,
+    text: Haystack,
+    /// The text without its note markers, which can interrupt a phrase.
+    unmarked: Option<Box<Unmarked>>,
+    /// A duplicate title that the reader neither shows nor speaks.
+    hidden: bool,
 }
 
 pub struct SearchIndex {
@@ -44,29 +134,18 @@ impl SearchIndex {
         let mut words = 0usize;
         for (chapter, ch) in book.chapters.iter().enumerate() {
             chapter_start_pages.push(words / 250 + 1);
+            let hides_title = reader_epub::speech_cursor::first_title_is_duplicate(ch);
             for (sentence, s) in ch.sentences.iter().enumerate() {
                 let page_number = words / 250 + 1;
                 words = words.saturating_add(s.text.split(js_whitespace).filter(|part| !part.is_empty()).count());
-                let lowered = if s.text.is_ascii() {
-                    s.text.to_ascii_lowercase()
-                } else {
-                    let contextual = s.text.to_lowercase();
-                    let per_char: String = s.text.chars().flat_map(char::to_lowercase).collect();
-                    // Contextual lowercase can select a different character
-                    // (e.g. Greek final sigma); mapping is valid when lengths match.
-                    if contextual.len() == per_char.len() {
-                        contextual
-                    } else {
-                        per_char
-                    }
-                };
                 sentences.push(SentenceIndex {
                     chapter,
                     sentence,
                     id: s.id.clone(),
                     page_number,
-                    original: (!s.text.is_ascii()).then(|| s.text.clone()),
-                    lowered,
+                    text: Haystack::new(&s.text),
+                    unmarked: Unmarked::new(s),
+                    hidden: hides_title && sentence == 0,
                 });
             }
         }
@@ -139,19 +218,22 @@ impl SearchIndex {
         let query = query.trim().to_lowercase();
         let mut results = Vec::new();
         let mut total = 0;
-        for sentence in &self.sentences {
+        for sentence in self.sentences.iter().filter(|sentence| !sentence.hidden) {
             if !keep_going() { return None; }
-            let mut offset = 0;
             let mut last_range = None;
-            let mut mapper = sentence.original.as_deref().map(OriginalRangeMapper::new);
-            while offset < sentence.lowered.len() {
+            let mut hits = sentence.text.hits(&query);
+            // A phrase can run across a marker, and a marker can be searched
+            // for too. Most hits are found both ways, at the same place.
+            let mut merged = sentence.unmarked.as_ref().map(|unmarked| {
+                let mut all: Vec<_> = hits.by_ref().chain(unmarked.text.hits(&query).map(|range| unmarked.original(range))).collect();
+                all.sort_unstable_by_key(|range| (range.start, range.end));
+                all.into_iter()
+            });
+            while merged.as_ref().map_or(!hits.done(), |merged| merged.len() != 0) {
                 if !keep_going() { return None; }
-                let Some(found) = sentence.lowered[offset..].find(&query) else {
+                let Some(range) = (match &mut merged { Some(merged) => merged.next(), None => hits.next() }) else {
                     break;
                 };
-                let start = offset + found;
-                let end = start + query.len();
-                let range = mapper.as_mut().map_or(start..end, |mapper| mapper.range(start, end));
                 // Lowercase expansion can produce the same original range for
                 // two matches; show it only once for this sentence.
                 if last_range.as_ref() != Some(&range) {
@@ -168,7 +250,6 @@ impl SearchIndex {
                 if !count_all && results.len() == limit {
                     return keep_going().then_some((results, total));
                 }
-                offset = start + sentence.lowered[start..].chars().next().unwrap().len_utf8();
             }
         }
         keep_going().then_some((results, total))
@@ -227,6 +308,45 @@ impl<'a> OriginalRangeMapper<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_note_marker_does_not_interrupt_a_phrase() {
+        let mut book = reader_epub::parse_epub(include_bytes!("../../../../e2e/fixtures/sample.epub")).unwrap();
+        book.chapters.truncate(1);
+        book.chapters[0].sentences.truncate(1);
+        let sentence = &mut book.chapters[0].sentences[0];
+        sentence.text = "Élan of the bond¹² that joins ³ us, the bond.".into();
+        let mark = |mark: &str| { let start = sentence.text.find(mark).unwrap(); reader_epub::FormattingSpan {
+            start_index: start, end_index: start + mark.len(), kind: reader_epub::notes::MARKER.into() } };
+        sentence.formatting = vec![mark("¹²"), mark("³")];
+        let text = sentence.text.clone();
+        let index = SearchIndex::new(&book);
+        let found = |query: &str| index.search(query, 50).into_iter().map(|hit| text[hit.bytes].to_owned()).collect::<Vec<_>>();
+        assert_eq!(found("bond that"), ["bond¹² that"]);
+        assert_eq!(found("joins us"), ["joins ³ us"]);
+        assert_eq!(found("THE BOND"), ["the bond", "the bond"]); // each found once, without its marker
+        assert_eq!(found("élan of"), ["Élan of"]);
+        assert_eq!(found("¹²"), ["¹²"]);
+        assert_eq!(index.search_with_total("bond", 1).1, 2);
+    }
+
+    #[test]
+    fn a_hidden_duplicate_title_is_not_a_second_match() {
+        let mut book = reader_epub::parse_epub(include_bytes!("../../../../e2e/fixtures/sample.epub")).unwrap();
+        book.chapters.truncate(1);
+        let chapter = &mut book.chapters[0];
+        chapter.title = "Zebra".into();
+        chapter.sentences.truncate(2);
+        chapter.sentences[0].text = "Zebra.".into();
+        chapter.sentences[0].block_type = None;
+        chapter.sentences[0].start_index = 0;
+        chapter.sentences[1].text = "Zebra".into();
+        chapter.sentences[1].block_type = Some("heading".into());
+        chapter.sentences[1].is_block_start = true;
+        chapter.sentences[1].start_index = 8;
+        let found = SearchIndex::new(&book).search("zebra", 10);
+        assert_eq!(found.iter().map(|found| found.sentence_index).collect::<Vec<_>>(), [1]);
+    }
 
     #[test]
     fn supplementary_character_query_matches_web_length_and_original_range() {
@@ -416,7 +536,7 @@ mod tests {
         let sentence = |text: String| reader_epub::Sentence {
             id: String::new(), chapter_id: String::new(), text,
             start_index: 0, end_index: 0, formatting: vec![], block_type: None,
-            block_level: None, is_block_start: false, is_block_end: false,
+            block_level: None, is_block_start: false, is_block_end: false, spoken: None,
         };
         let chapter = |sentences| reader_epub::Chapter {
             id: String::new(), href: String::new(), title: String::new(), content: String::new(),

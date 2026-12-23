@@ -254,6 +254,7 @@ provision the assets. The build also stages them from an existing shared model
 directory. The browser caches the voice assets after use when storage permits.
 With Paradee and CTC staged, `node test-paradee-reader.mjs` checks the real
 models, preparation counts, playback marks, pausing, and held and released seeks.
+`node test-paradee-text.mjs` checks quotes, unusual characters and unreadable text.
 
 The separate **TTS speed** control offers 0.9×, 1×, 1.05×, 1.1×, 1.25×
 and 1.5× for Paradee, Sky and Leokani. The defaults are 1.05× for Paradee and Sky and 1× for

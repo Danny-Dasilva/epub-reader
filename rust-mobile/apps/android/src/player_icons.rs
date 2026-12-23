@@ -1,107 +1,72 @@
 //! Header and transport glyphs shared by the native reader surfaces.
+//!
+//! Each shape is drawn once and kept with the letters of the text. A vector
+//! path instead costs a full-screen pass every time the window is redrawn,
+//! which is many times a second while words are highlighted.
 #[cfg(not(target_os = "android"))]
 use gpui_kit::gpui;
-use gpui::{prelude::*, px, rgb};
+use gpui::{prelude::*, px, rgb, TransformationMatrix};
 
 #[derive(Clone, Copy)]
 pub(crate) enum PlayerIcon { Play, Pause, Previous, Next, Settings, Details { expanded: bool } }
 
 #[derive(Clone, Copy)]
-pub(crate) enum ReaderHeaderIcon { Back, Search, Close }
+pub(crate) enum ReaderHeaderIcon { Back, Search, Close, Contents }
+
+macro_rules! glyph {
+    ($style:literal, $shape:literal) => {
+        concat!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path "##, $style, r#" d=""#, $shape, r#""/></svg>"#)
+    };
+    (fill $shape:literal) => { glyph!("", $shape) };
+    (stroke $shape:literal) => { glyph!(r##"fill="none" stroke="#000" stroke-width="2""##, $shape) };
+    (bold $shape:literal) => { glyph!(r##"fill="none" stroke="#000" stroke-width="2.4""##, $shape) };
+}
+
+/// The same 24-unit shapes used by the web player's SVGs, drawn in a
+/// 20-pixel box. The surrounding control retains its larger touch target.
+fn draw(name: &'static str, svg: &'static str, color: u32, rotation: f32) -> impl IntoElement {
+    gpui::canvas(|_, _, _| (), move |bounds, (), window, cx| {
+        let turn = if rotation == 0. { TransformationMatrix::unit() } else {
+            let scale = window.scale_factor();
+            TransformationMatrix::unit().translate(bounds.center().scale(scale))
+                .rotate(gpui::radians(rotation * std::f32::consts::TAU)).translate(bounds.center().scale(-scale))
+        };
+        if let Err(error) = window.paint_svg(bounds, name.into(), Some(svg.as_bytes()), turn, rgb(color).into(), cx) {
+            log_failure(name, &error);
+        }
+    }).w(px(20.)).h(px(20.))
+}
+
+fn log_failure(name: &str, error: &dyn std::fmt::Display) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| eprintln!("Could not draw {name}: {error}"));
+}
 
 pub(crate) fn reader_header_icon(icon: ReaderHeaderIcon, color: u32) -> impl IntoElement {
-    gpui::canvas(|_, _, _| (), move |bounds, (), window, _| {
-        let point = |x: f32, y: f32| gpui::point(
-            bounds.origin.x + px(x * 20. / 24.), bounds.origin.y + px(y * 20. / 24.));
-        let mut path = gpui::PathBuilder::stroke(px(20. / 12.));
-        match icon {
-            ReaderHeaderIcon::Back => {
-                path.move_to(point(15., 6.));
-                path.line_to(point(9., 12.));
-                path.line_to(point(15., 18.));
-            }
-            ReaderHeaderIcon::Search => {
-                let radius = gpui::point(px(8. * 20. / 24.), px(8. * 20. / 24.));
-                path.move_to(point(19., 11.));
-                path.arc_to(radius, px(0.), false, true, point(3., 11.));
-                path.arc_to(radius, px(0.), false, true, point(19., 11.));
-                path.close();
-                path.move_to(point(16.65, 16.65));
-                path.line_to(point(21., 21.));
-            }
-            ReaderHeaderIcon::Close => {
-                path.move_to(point(6., 6.));
-                path.line_to(point(18., 18.));
-                path.move_to(point(18., 6.));
-                path.line_to(point(6., 18.));
-            }
-        }
-        if let Ok(path) = path.build() { window.paint_path(path, rgb(color)); }
-    }).w(px(20.)).h(px(20.))
+    let (name, svg) = match icon {
+        ReaderHeaderIcon::Back => ("narrator-back", glyph!(stroke "M15 6L9 12L15 18")),
+        ReaderHeaderIcon::Search => ("narrator-search", glyph!(stroke "M19 11A8 8 0 0 1 3 11A8 8 0 0 1 19 11ZM16.65 16.65L21 21")),
+        ReaderHeaderIcon::Contents => ("narrator-contents", glyph!(stroke "M7 10L12 15L17 10")),
+        ReaderHeaderIcon::Close => ("narrator-close", glyph!(stroke "M6 6L18 18M18 6L6 18")),
+    };
+    draw(name, svg, color, 0.)
 }
 
+/// Three quarters of a ring, turned by a fraction of a full circle.
 pub(crate) fn player_loading_icon(color: u32, rotation: f32) -> impl IntoElement {
-    gpui::canvas(|_, _, _| (), move |bounds, (), window, _| {
-        let mut path = gpui::PathBuilder::stroke(px(2.));
-        for index in 0..=18 {
-            let angle = rotation * std::f32::consts::TAU
-                + (index as f32 / 24.) * std::f32::consts::TAU;
-            let point = gpui::point(bounds.origin.x + px(10. + 7. * angle.cos()),
-                bounds.origin.y + px(10. + 7. * angle.sin()));
-            if index == 0 { path.move_to(point); } else { path.line_to(point); }
-        }
-        if let Ok(path) = path.build() { window.paint_path(path, rgb(color)); }
-    }).w(px(20.)).h(px(20.))
+    draw("narrator-loading", glyph!(bold "M20.4 12A8.4 8.4 0 1 1 12 3.6"), color, rotation)
 }
 
-// The same 24-unit shapes used by the web player's SVGs, drawn in a
-// 20-pixel box. The surrounding control retains its larger touch target.
 pub(crate) fn player_icon(icon: PlayerIcon, color: u32) -> impl IntoElement {
-    gpui::canvas(|_, _, _| (), move |bounds, (), window, _| {
-        let point = |x: f32, y: f32| gpui::point(
-            bounds.origin.x + px(x * 20. / 24.), bounds.origin.y + px(y * 20. / 24.));
-        let mut fill = |points: &[(f32, f32)]| {
-            let mut path = gpui::PathBuilder::fill();
-            path.move_to(point(points[0].0, points[0].1));
-            for &(x, y) in &points[1..] { path.line_to(point(x, y)); }
-            path.close();
-            if let Ok(path) = path.build() { window.paint_path(path, rgb(color)); }
-        };
-        match icon {
-            PlayerIcon::Play => fill(&[(8., 5.), (8., 19.), (19., 12.)]),
-            PlayerIcon::Pause => {
-                fill(&[(6., 4.), (10., 4.), (10., 20.), (6., 20.)]);
-                fill(&[(14., 4.), (18., 4.), (18., 20.), (14., 20.)]);
-            }
-            PlayerIcon::Previous => {
-                fill(&[(6., 6.), (8., 6.), (8., 18.), (6., 18.)]);
-                fill(&[(9.5, 12.), (18., 18.), (18., 6.)]);
-            }
-            PlayerIcon::Next => {
-                fill(&[(16., 6.), (18., 6.), (18., 18.), (16., 18.)]);
-                fill(&[(6., 18.), (14.5, 12.), (6., 6.)]);
-            }
-            PlayerIcon::Settings => {
-                for (x0, y0, x1, y1) in [
-                    (4., 21., 4., 14.), (4., 10., 4., 3.),
-                    (12., 21., 12., 12.), (12., 8., 12., 3.),
-                    (20., 21., 20., 16.), (20., 12., 20., 3.),
-                    (1., 14., 7., 14.), (9., 8., 15., 8.), (17., 16., 23., 16.),
-                ] {
-                    let mut path = gpui::PathBuilder::stroke(px(20. / 12.));
-                    path.move_to(point(x0, y0));
-                    path.line_to(point(x1, y1));
-                    if let Ok(path) = path.build() { window.paint_path(path, rgb(color)); }
-                }
-            }
-            PlayerIcon::Details { expanded } => {
-                let (edge, center) = if expanded { (15., 9.) } else { (9., 15.) };
-                let mut path = gpui::PathBuilder::stroke(px(2.));
-                path.move_to(point(6., edge));
-                path.line_to(point(12., center));
-                path.line_to(point(18., edge));
-                if let Ok(path) = path.build() { window.paint_path(path, rgb(color)); }
-            }
-        }
-    }).w(px(20.)).h(px(20.))
+    let (name, svg) = match icon {
+        PlayerIcon::Play => ("narrator-play", glyph!(fill "M8 5V19L19 12Z")),
+        PlayerIcon::Pause => ("narrator-pause", glyph!(fill "M6 4H10V20H6ZM14 4H18V20H14Z")),
+        PlayerIcon::Previous => ("narrator-previous", glyph!(fill "M6 6H8V18H6ZM9.5 12L18 18V6Z")),
+        PlayerIcon::Next => ("narrator-next", glyph!(fill "M16 6H18V18H16ZM6 18L14.5 12L6 6Z")),
+        PlayerIcon::Settings => ("narrator-settings", glyph!(stroke
+            "M4 21V14M4 10V3M12 21V12M12 8V3M20 21V16M20 12V3M1 14H7M9 8H15M17 16H23")),
+        PlayerIcon::Details { expanded: true } => ("narrator-details-open", glyph!(bold "M6 15L12 9L18 15")),
+        PlayerIcon::Details { expanded: false } => ("narrator-details", glyph!(bold "M6 9L12 15L18 9")),
+    };
+    draw(name, svg, color, 0.)
 }

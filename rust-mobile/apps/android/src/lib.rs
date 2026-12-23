@@ -70,10 +70,16 @@ mod reading_layout;
 #[cfg(target_os = "android")]
 mod reading_follow;
 #[cfg(target_os = "android")]
+mod follow_scroll;
+#[cfg(target_os = "android")]
+mod app_update;
+#[cfg(target_os = "android")]
 mod reading_settings;
 mod leokani_assets;
 #[cfg(any(test, all(target_os = "android", not(feature = "benchmark"))))]
 mod leokani_graph;
+#[cfg(any(test, target_os = "android"))]
+mod reading_position;
 mod search_context;
 #[cfg(target_os = "android")]
 mod keyboard_shortcuts;
@@ -115,7 +121,7 @@ mod android {
         Subscription, UnderlineStyle, Window, WindowOptions, div, img, list, prelude::*, px, rgb,
     };
     use gpui_kit::component::input::{Input, InputEvent, InputState};
-    use reader_epub::{Book, Chapter};
+    use reader_epub::Book;
     use reader_library::{BookEntry, BookFormat, Library, Progress, ProgressPreview};
     use reader_search::SearchIndex;
     use std::sync::{
@@ -192,6 +198,20 @@ mod android {
             .child(StyledText::new(summary).with_highlights([(value_range, style)]))
     }
 
+    /// Time and share left for a chapter or book, under a small label as on the web.
+    fn progress_left(id: &'static str, label: &'static str, time: Option<&str>, percent_left: Option<u32>,
+        palette: crate::reader_theme::Palette) -> gpui::Stateful<gpui::Div> {
+        let time = time.filter(|time| *time != "unknown").map_or_else(|| "—".to_owned(), |time|
+            time.strip_prefix("at least ").map_or_else(|| time.to_owned(), |minimum| format!("≥{minimum}")));
+        let percent = percent_left.map(|percent| format!("{percent}% left"));
+        div().id(id).role(gpui::Role::Label)
+            .aria_label(format!("{label} left: {time}{}", percent.as_ref().map(|percent| format!(", {percent}")).unwrap_or_default()))
+            .flex().items_baseline().gap(px(5.)).text_sm().line_height(gpui::rems(1.375)).whitespace_nowrap()
+            .child(div().text_color(rgb(palette.muted)).child(label))
+            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(rgb(palette.accent)).child(time))
+            .when_some(percent, |row, percent| row.child(div().text_color(rgb(palette.text)).child(percent)))
+    }
+
     fn timeline_grid_stat(id: &'static str, label: &str, value: String,
         palette: crate::reader_theme::Palette) -> gpui::AnyElement {
         div().id(id).flex_1().min_w_0().role(gpui::Role::Label).aria_label(format!("{label}: {value}"))
@@ -226,6 +246,16 @@ mod android {
             Ok(())
         });
         if let Err(error) = result { log::warn!("Could not change chapter scrub input: {error}"); }
+    }
+
+    fn leave_reader() {
+        let result = gpui_mobile::android::jni::with_env(|env| {
+            let activity = gpui_mobile::android::jni::activity(env)?;
+            env.call_method(&activity, jni::jni_str!("gpuiLeaveReader"),
+                jni::jni_sig!("()V"), &[]).map_err(|error| error.to_string())?;
+            Ok(())
+        });
+        if let Err(error) = result { log::warn!("Could not leave the reader: {error}"); }
     }
 
     /// Keep a damaged or inaccessible library intact and explain why the
@@ -305,14 +335,17 @@ mod android {
     }
 
     enum ReadingBlock {
-        ChapterHeader { title: Option<String>, chapter: usize, total: usize },
+        ChapterHeader { title: Option<String> },
         Text {
             text: SharedString,
             global_start: usize,
             sentence_ranges: Vec<(Range<usize>, usize)>,
+            #[cfg(feature = "reader-sentence-tap")]
+            taps: Rc<Vec<(Range<usize>, crate::reading_layout::Tap)>>,
             formatting: Arc<crate::format_plan::FormatPlan>,
             kind: Option<String>,
             level: Option<u8>,
+            indent: usize,
             chapter_heading: bool,
         },
         Image {
@@ -352,7 +385,9 @@ mod android {
 
     /// Convert the pure row plan into GPUI resources without changing its
     /// original sentence offsets or image order.
-    fn reading_blocks(chapter: &Chapter, chapter_index: usize, chapter_count: usize) -> (Vec<ReadingBlock>, Vec<Option<usize>>, Vec<(usize, usize)>) {
+    fn reading_blocks(book: &Book, chapter_index: usize) -> (Vec<ReadingBlock>, Vec<Option<usize>>, Vec<(usize, usize)>) {
+        let chapter = &book.chapters[chapter_index];
+        let name = book.place_name(chapter_index, 0);
         #[cfg(feature = "benchmark")]
         let preparation_start = Instant::now();
         #[cfg(all(feature = "benchmark", not(feature = "reader-background-images")))]
@@ -373,6 +408,8 @@ mod android {
         let sentence_rows = crate::reading_layout::sentence_rows(chapter, &rows).into_iter()
             .map(|row| row.map(|index| index + 1)).collect();
         let mut tap_ranges = crate::reading_layout::sentence_ranges(chapter, &rows).into_iter();
+        #[cfg(feature = "reader-sentence-tap")]
+        let mut notes = book.navigation.numbered_notes_in(chapter_index).peekable();
         let mut blocks: Vec<_> = rows
             .into_iter()
             .enumerate()
@@ -383,17 +420,34 @@ mod android {
                     formatting,
                     kind,
                     level,
+                    indent,
                 } => {
                     let formatting = Arc::new(crate::format_plan::FormatPlan::new(
                         text.len(), formatting.iter().map(|f| (&f.range, f.kind.as_str())),
                     ));
+                    let sentence_ranges = tap_ranges.next().unwrap_or_default();
+                    #[cfg(feature = "reader-sentence-tap")]
+                    let taps = {
+                        let mut found = Vec::new();
+                        for (range, sentence) in &sentence_ranges {
+                            while let Some((index, note)) = notes.next_if(|(_, note)| note.sentence <= *sentence) {
+                                if note.sentence == *sentence && note.end <= range.len() {
+                                    found.push((range.start + note.start..range.start + note.end, index));
+                                }
+                            }
+                        }
+                        Rc::new(crate::reading_layout::tap_targets(&text, &sentence_ranges, &found))
+                    };
                     ReadingBlock::Text {
                         text: text.into(),
                         global_start,
-                        sentence_ranges: tap_ranges.next().unwrap_or_default(),
+                        sentence_ranges,
+                        #[cfg(feature = "reader-sentence-tap")]
+                        taps,
                         formatting,
                         kind,
                         level,
+                        indent,
                         chapter_heading: merge_heading && _row_index == 0,
                     }
                 },
@@ -429,9 +483,8 @@ mod android {
                 },
             })
             .collect();
-        let title = if chapter.title.trim().is_empty() { format!("Chapter {}", chapter_index + 1) }
-            else { chapter.title.clone() };
-        blocks.insert(0, ReadingBlock::ChapterHeader { title: (!merge_heading).then_some(title), chapter: chapter_index, total: chapter_count });
+        blocks.insert(0, ReadingBlock::ChapterHeader {
+            title: (!merge_heading && !crate::reading_layout::shows_own_name(chapter, &name)).then_some(name) });
         #[cfg(feature = "benchmark")]
         crate::benchmark::emit("chapter_prepare_complete", serde_json::json!({
             "elapsed_ns": preparation_start.elapsed().as_nanos().min(u64::MAX as u128) as u64,
@@ -449,11 +502,11 @@ mod android {
         sentence_active: Option<Range<usize>>,
         played: &[Range<usize>],
         backgrounds: &[(Range<usize>, u32)],
-        sentence_underline_color: u32,
         highlight_text: u32,
         spoken_color: u32,
+        note_color: u32,
     ) -> Vec<(Range<usize>, HighlightStyle)> {
-        use crate::format_plan::{BOLD, ITALIC, UNDERLINE, WordPaint};
+        use crate::format_plan::{BOLD, ITALIC, NOTE, QUIET, UNDERLINE, WordPaint};
         let mut highlights = Vec::new();
         formatting.for_each_segment(active.as_ref(), None, spoken.as_ref(), sentence_active.as_ref(), played, backgrounds, |segment| {
             let mut style = HighlightStyle::default();
@@ -462,13 +515,8 @@ mod android {
             if segment.formatting & UNDERLINE != 0 {
                 style.underline = Some(UnderlineStyle { thickness: px(1.), ..Default::default() });
             }
-            // A text-authored underline keeps its original foreground color.
-            // GPUI supports one underline per run, so prefer the author's mark
-            // where it overlaps the active-sentence decoration.
-            if segment.sentence_active && segment.formatting & UNDERLINE == 0 {
-                style.underline = Some(UnderlineStyle { thickness: px(1.), color: Some(rgb(sentence_underline_color).into()), ..Default::default() });
-            }
-            if segment.spoken || segment.played { style.color = Some(rgb(spoken_color).into()); }
+            if segment.spoken || segment.played || segment.formatting & QUIET != 0 { style.color = Some(rgb(spoken_color).into()); }
+            if segment.formatting & NOTE != 0 { style.color = Some(rgb(note_color).into()); }
             if let Some(color) = segment.background { style.background_color = Some(rgb(color).into()); }
             if segment.word == WordPaint::Active { style.color = Some(rgb(highlight_text).into()); }
             highlights.push((segment.range, style));
@@ -506,6 +554,8 @@ mod android {
         Playback,
         Voice,
         Book,
+        /// The book's contents, opened from the chapter title and shown without the tabs.
+        Contents,
     }
 
     impl SettingsSection {
@@ -516,7 +566,8 @@ mod android {
                 Self::Reading => "Reading",
                 Self::Playback => "Playback",
                 Self::Voice => "Voice",
-                Self::Book => "Book",
+                Self::Book => "Imported",
+                Self::Contents => "Contents",
             }
         }
     }
@@ -534,6 +585,15 @@ mod android {
         return gpui::size(viewport.width, (viewport.height - px(crate::ime_viewport_probe::height())).max(px(0.)));
         #[cfg(not(feature = "reader-ime-viewport"))]
         viewport
+    }
+
+    /// Space above the reader for the status bar and camera cutout. Tall cutouts
+    /// need far more than the usual 24, which also covers older Android versions.
+    fn status_bar_height() -> gpui::Pixels {
+        #[cfg(feature = "reader-ime-viewport")]
+        return px(crate::ime_viewport_probe::top().max(24.));
+        #[cfg(not(feature = "reader-ime-viewport"))]
+        px(24.)
     }
 
     enum BundledSkySetup {
@@ -597,6 +657,12 @@ mod android {
         retarget_chapter_sleep: bool,
     }
 
+    enum BookSource {
+        Picker,
+        /// The private copy of a book another app opened with this one.
+        Shared(Result<std::path::PathBuf, String>),
+    }
+
     #[derive(Clone, Copy)]
     enum LibraryImport {
         Epub,
@@ -606,6 +672,11 @@ mod android {
     const FOOTER_SPEEDS: [(u32, &str); 6] = [(200, "2×"), (150, "1.5×"),
         (125, "1.25×"), (100, "1×"), (75, "0.75×"), (50, "0.5×")];
 
+    struct FollowLine {
+        sentence: (usize, usize),
+        start: usize,
+        word: Option<usize>,
+    }
     struct Reader {
         book: Option<Arc<Book>>,
         speech_index: Option<reader_epub::speech_cursor::SpeechIndex>,
@@ -630,6 +701,9 @@ mod android {
         search_scroll: gpui::ScrollHandle,
         compact_tools_open: bool,
         settings_chapter_page: usize,
+        /// Where a jump started, offered as a way back for a short while.
+        jump_origin: Option<(Arc<Book>, usize, usize)>,
+        jump_revision: u64,
         settings_scroll: gpui::ScrollHandle,
         settings_section: SettingsSection,
         settings_button_focus: gpui::FocusHandle,
@@ -643,6 +717,9 @@ mod android {
         timeline_details_focus: gpui::FocusHandle,
         timeline_stats_focus: gpui::FocusHandle,
         notices_scroll: gpui::ScrollHandle,
+        /// The note shown above the player, by its index in the book's notes.
+        open_note: Option<(std::sync::Weak<Book>, usize)>,
+        note_scroll: gpui::ScrollHandle,
         finish_estimate_generation: u64,
         finish_estimate: Option<FinishEstimate>,
         #[cfg(all(feature = "reader-preload-alignment-handoff", any(not(feature = "benchmark"), feature = "benchmark-sentence-cache")))]
@@ -651,6 +728,9 @@ mod android {
         timeline_hover: Option<(u64, usize)>,
         _timeline_window_subscription: Subscription,
         search_button_focus: gpui::FocusHandle,
+        search_opened_by_keyboard: bool,
+        /// Last manual scroll while nothing is playing, until the position settles.
+        silent_scroll: Option<Instant>,
         transport_focus: gpui::FocusHandle,
         chapter: usize,
         chapter_control_book: Option<std::sync::Weak<Book>>,
@@ -671,6 +751,8 @@ mod android {
         audio_waiting: bool,
         paused: bool,
         playback_command: crate::playback_command::PlaybackCommand,
+        /// Asks for a clock sample now, while a pause has slowed them down.
+        playback_wake: Option<async_channel::Sender<Instant>>,
         active_job: Arc<AtomicU64>,
         precise_word_timing: bool,
         alive: Arc<AtomicBool>,
@@ -784,6 +866,9 @@ mod android {
         follow_reading: bool,
         follow_manual_suspension: crate::reading_follow::ManualSuspension,
         follow_position: crate::reading_follow::FollowPosition,
+        follow_line: Option<FollowLine>,
+        follow_scroll: crate::follow_scroll::FollowScroll,
+        app_update: Option<crate::app_update::AppUpdate>,
         sentence_reveal: crate::sentence_reveal::SentenceReveal,
         reading_fallbacks: Option<gpui::FontFallbacks>,
         reading_font: &'static str,
@@ -806,7 +891,7 @@ mod android {
     fn tappable_text(
         id: usize,
         text: StyledText,
-        ranges: Rc<Vec<(Range<usize>, usize)>>,
+        ranges: Rc<Vec<(Range<usize>, crate::reading_layout::Tap)>>,
         reader: gpui::WeakEntity<Reader>,
         book: Arc<Book>,
         chapter: usize,
@@ -815,11 +900,23 @@ mod android {
         gpui::InteractiveText::new(gpui::ElementId::named_usize("sentence-tap", id), text)
             .guard_reader_touch()
             .on_click(clickable, move |index, _, cx| {
-                let Some((_, sentence)) = ranges.get(index) else { return };
+                let Some((_, tap)) = ranges.get(index) else { return };
                 let _ = reader.update(cx, |this, cx| {
                     if this.search_open || this.compact_tools_open || this.speed_selector_open || this.chapter != chapter || !this.book.as_ref().is_some_and(|current| Arc::ptr_eq(current, &book)) {
                         return;
                     }
+                    let sentence = match tap {
+                        crate::reading_layout::Tap::Note(note) => return this.follow_note(&book, *note, cx),
+                        crate::reading_layout::Tap::Sentence(sentence) => sentence,
+                    };
+                    // A line of an inline contents page opens its chapter.
+                    if let Some(target) = book.navigation.link(chapter, *sentence) {
+                        this.cancel_loading();
+                        this.go_to(target, cx);
+                        return;
+                    }
+                    // Speech would start at whatever follows the note instead.
+                    if book.chapters[chapter].sentences[*sentence].is_silent() { return; }
                     this.cancel_loading();
                     // The tapped text is already visible. Revealing an oversized
                     // row can otherwise move the user's target unexpectedly.
@@ -841,8 +938,7 @@ mod android {
 
         fn chapter_prefix_ms(&self, chapter: usize, sentence: usize) -> Option<u64> {
             let counts = self.speech_index.as_ref()?.counts(chapter, sentence)?;
-            let end = self.book.as_ref()?.chapters.get(chapter)?.sentences.len();
-            let start = end.saturating_sub(counts.chapter_total);
+            let start = usize::from(reader_epub::speech_cursor::first_title_is_duplicate(self.book.as_ref()?.chapters.get(chapter)?));
             let known = self.chapter_durations(chapter, start..sentence);
             let pace = self.remaining_pace(chapter, start..sentence, counts.chapter_before, known, false);
             known.estimated_ms(counts.chapter_before, pace, self.playback_speed)
@@ -1074,6 +1170,7 @@ mod android {
                     } else if reader.follow_enabled && reader.playing {
                         reader.follow_manual_suspension.suspend(true);
                     }
+                    reader.note_silent_scroll(cx);
                 });
             });
             #[cfg(feature = "benchmark")]
@@ -1081,6 +1178,8 @@ mod android {
             #[cfg(feature = "reader-ime-viewport")]
             Self::start_ime_viewport_updates(cx);
             Self::start_media_command_updates(cx);
+            Self::start_shared_book_updates(cx);
+            Self::watch_app_update(false, cx);
             let follow_enabled = crate::reading_settings::follow_reading();
             let timeline_window_subscription = cx.observe_window_activation(window, |reader, window, cx| {
                 if !window.is_window_active() && (reader.timeline_drag.is_some() || reader.timeline_hover.is_some()) {
@@ -1164,18 +1263,32 @@ mod android {
                         cx.notify();
                         true
                     } else if reader.compact_tools_open {
+                        // Back also arrives as Escape. Only a keyboard user has a focused control to return to.
+                        let keyboard = window.focused(cx).is_some();
                         reader.toggle_settings(cx);
-                        window.focus(&reader.settings_button_focus, cx);
+                        if keyboard { window.focus(&reader.settings_button_focus, cx); }
                         true
                     } else if reader.search_open {
                         reader.close_search(window, cx);
-                        window.focus(&reader.search_button_focus, cx);
+                        if reader.search_opened_by_keyboard { window.focus(&reader.search_button_focus, cx); }
+                        true
+                    } else if reader.shown_note().is_some() && !event.keystroke.modifiers.modified() {
+                        reader.open_note = None;
+                        cx.notify();
                         true
                     } else if reader.timeline_details_open && !event.keystroke.modifiers.modified()
                         && (reader.timeline_details_focus.is_focused(window)
                             || reader.timeline_stats_focus.contains_focused(window, cx)) {
                         reader.toggle_timeline_details(cx);
                         window.focus(&reader.timeline_details_focus, cx);
+                        true
+                    } else if reader.remove_pending.is_some() && !reader.removing {
+                        reader.remove_pending = None;
+                        reader.invalidate_library_layout();
+                        cx.notify();
+                        true
+                    } else if !event.keystroke.modifiers.modified() {
+                        leave_reader();
                         true
                     } else {
                         false
@@ -1214,6 +1327,8 @@ mod android {
                 search_scroll: gpui::ScrollHandle::new(),
                 compact_tools_open: false,
                 settings_chapter_page: 0,
+                jump_origin: None,
+                jump_revision: 0,
                 sleep_display_generation: 0,
                 sleep_display_snapshot: None,
                 sleep_timer_notice: None,
@@ -1222,6 +1337,8 @@ mod android {
                 timeline_details_focus: cx.focus_handle().tab_index(0).tab_stop(true),
                 timeline_stats_focus: cx.focus_handle().tab_index(0).tab_stop(true),
                 notices_scroll: gpui::ScrollHandle::new(),
+                open_note: None,
+                note_scroll: gpui::ScrollHandle::new(),
                 finish_estimate_generation: 0,
                 finish_estimate: None,
                 #[cfg(all(feature = "reader-preload-alignment-handoff", any(not(feature = "benchmark"), feature = "benchmark-sentence-cache")))]
@@ -1230,6 +1347,8 @@ mod android {
                 timeline_hover: None,
                 _timeline_window_subscription: timeline_window_subscription,
                 search_button_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+                search_opened_by_keyboard: false,
+                silent_scroll: None,
                 transport_focus: cx.focus_handle().tab_index(0).tab_stop(true),
                 chapter: 0,
                 chapter_control_book: None,
@@ -1250,6 +1369,7 @@ mod android {
                 audio_waiting: false,
                 paused: false,
                 playback_command: crate::playback_command::PlaybackCommand::default(),
+                playback_wake: None,
                 active_job: Arc::new(AtomicU64::new(0)),
                 precise_word_timing: crate::reading_settings::precise_word_timing(),
                 alive: Arc::new(AtomicBool::new(false)),
@@ -1362,6 +1482,9 @@ mod android {
                 follow_reading: follow_enabled,
                 follow_manual_suspension: Default::default(),
                 follow_position: crate::reading_settings::follow_position(),
+                follow_line: None,
+                follow_scroll: Default::default(),
+                app_update: None,
                 sentence_reveal: crate::sentence_reveal::SentenceReveal::default(),
                 installing: false,
                 installing_bundled_sky: false,
@@ -1401,6 +1524,61 @@ mod android {
             })
             .detach();
         }
+        /// The Android side does the work; this only shows how far it is.
+        /// Look every second while the settings are open, and otherwise now
+        /// and then for an update that waits for a tap.
+        fn watch_app_update(while_settings_open: bool, cx: &mut Context<Self>) {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    let state = cx.background_executor().spawn(async { crate::reading_settings::app_update() }).await;
+                    let watched = this.update(cx, |this, cx| {
+                        if this.app_update != state { this.app_update = state; cx.notify(); }
+                        !while_settings_open || this.compact_tools_open
+                    });
+                    if !watched.unwrap_or(false) { return; }
+                    cx.background_executor().timer(Duration::from_secs(if while_settings_open { 1 } else { 300 })).await;
+                }
+            }).detach();
+        }
+        fn act_on_app_update(&mut self, cx: &mut Context<Self>) {
+            let Some(update) = self.app_update.as_ref() else { return; };
+            if update.busy() { return; }
+            let result = if update.phase == crate::app_update::Phase::Ready {
+                crate::reading_settings::install_app_update()
+            } else {
+                crate::reading_settings::check_for_app_update()
+            };
+            self.app_update_changed(result, cx);
+        }
+        fn toggle_automatic_app_updates(&mut self, cx: &mut Context<Self>) {
+            let Some(update) = self.app_update.as_ref() else { return; };
+            let result = crate::reading_settings::set_automatic_app_updates(!update.automatic);
+            self.app_update_changed(result, cx);
+        }
+        fn app_update_changed(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
+            if let Err(error) = result { log::warn!("app update: {error}"); }
+            self.app_update = crate::reading_settings::app_update();
+            cx.notify();
+        }
+        fn start_shared_book_updates(cx: &mut Context<Self>) {
+            let books = audio::shared_book_receiver();
+            cx.spawn(async move |this, cx| {
+                while let Ok(mut book) = books.recv_async().await {
+                    // Never open a book while its library entry is being deleted.
+                    loop {
+                        match this.update(cx, |reader, _| reader.removing) {
+                            Ok(true) => cx.background_executor().timer(Duration::from_millis(100)).await,
+                            Ok(false) => break,
+                            Err(_) => return,
+                        }
+                    }
+                    while let Ok(newer) = books.try_recv() {
+                        if let Ok(path) = std::mem::replace(&mut book, newer) { let _ = std::fs::remove_file(path); }
+                    }
+                    if this.update(cx, |reader, cx| reader.open_from(BookSource::Shared(book), cx)).is_err() { return; }
+                }
+            }).detach();
+        }
         fn start_media_command_updates(cx: &mut Context<Self>) {
             let commands = audio::media_command_receiver();
             cx.spawn(async move |this, cx| {
@@ -1433,15 +1611,16 @@ mod android {
         }
         fn navigate_media_burst(&mut self, commands: &[crate::media_commands::Command], cx: &mut Context<Self>) {
             let Some(book) = &self.book else { return; };
+            let spoken_before = |chapter| self.speech_index.as_ref().and_then(|index| index.spoken_before(chapter));
             let selection = crate::media_commands::resolve(self.chapter, self.sentence_index, commands,
                 audio::sleep_preset() == audio::SleepPreset::Chapter,
                 |chapter, sentence, forward| reader_epub::speech_cursor::adjacent_reading_sentence(
                     book, chapter, sentence, forward),
-                |chapter, sentence, forward| {
-                    let chapter = book.chapters.get(chapter)?;
+                |index, sentence, forward| {
+                    let chapter = book.chapters.get(index)?;
                     let hidden = usize::from(reader_epub::speech_cursor::first_title_is_duplicate(chapter));
-                    let span = crate::chapter_seek::TimelineSpan::new(chapter.sentences.len(), hidden);
-                    crate::chapter_seek::approximate_skip_in_span(sentence, span, forward)
+                    let span = crate::chapter_seek::TimelineSpan::spoken(chapter.sentences.len(), hidden, spoken_before(index));
+                    crate::chapter_seek::approximate_skip_in_span(sentence, &span, forward)
                 });
             let Some(selection) = selection else { return; };
             let restart_paused = self.playing && self.paused && !selection.force_play;
@@ -1487,7 +1666,7 @@ mod android {
                 Some("phonon") => audio::Voice::Phonon,
                 Some("leokani") => audio::Voice::Leokani,
                 Some("paradee") => audio::Voice::Paradee,
-                Some("chotu") => audio::Voice::Chotu(reader_tts::chotu::DEFAULT_SPEAKER),
+                Some("mesm") => audio::Voice::Mesm(reader_tts::mesm::DEFAULT_SPEAKER),
                 #[cfg(feature = "experimental-sky")]
                 Some("sky") => audio::Voice::Sky,
                 _ => return,
@@ -1721,6 +1900,7 @@ mod android {
                 .and_then(|chapter| chapter.sentences.get(result.sentence_index))
                 .is_some_and(|sentence| sentence.id == result.sentence_id) { return; }
             self.cancel_loading();
+            self.remember_place(cx);
             self.select_sentence_with_policy(result.chapter_index, result.sentence_index, SentenceSelection {
                 reveal: true, play: true, retarget_chapter_sleep: result.chapter_index != self.chapter,
                 ..Default::default()
@@ -1775,15 +1955,62 @@ mod android {
         }
         fn navigate_footer_chapter(&mut self, book: &Option<Arc<Book>>, expected: usize,
             forward: bool, cx: &mut Context<Self>) {
-            let current = self.book.as_ref();
-            let same_book = current.zip(book.as_ref()).is_some_and(|(current, expected)| Arc::ptr_eq(current, expected));
-            let total = current.map_or(0, |book| book.chapters.len());
-            let blocked = self.compact_tools_open || self.search_open || self.speed_selector_open
-                || self.leokani_consent.is_some();
-            if let Some(target) = crate::chapter_seek::adjacent_chapter_if_current(
-                self.chapter, expected, same_book, blocked, total, forward) {
-                self.navigate_stopped(target, 0, crate::sentence_reveal::RevealIntent::OpenChapter, cx);
+            let Some(target) = self.adjacent_chapter(forward) else { return; };
+            self.open_place(book, expected, target, cx);
+        }
+        fn adjacent_chapter(&self, forward: bool) -> Option<(usize, usize)> {
+            let book = self.book.as_ref()?;
+            book.navigation.skip(book.chapters.len(), self.chapter, self.sentence_index, forward)
+        }
+        /// Act on a control only for the book and chapter that drew it.
+        fn open_place(&mut self, book: &Option<Arc<Book>>, expected: usize, target: (usize, usize), cx: &mut Context<Self>) {
+            let same_book = self.book.as_ref().zip(book.as_ref()).is_some_and(|(current, book)| Arc::ptr_eq(current, book));
+            if !same_book || self.chapter != expected || self.compact_tools_open || self.search_open
+                || self.speed_selector_open || self.leokani_consent.is_some() { return; }
+            self.go_to(target, cx);
+        }
+        /// Move to a chapter or section. Speech carries on from there if it was
+        /// playing, stays paused if it was paused, and otherwise stays stopped.
+        fn go_to(&mut self, (chapter, sentence): (usize, usize), cx: &mut Context<Self>) -> bool {
+            let Some(target) = self.book.as_ref().and_then(|book| book.chapters.get(chapter)) else { return false; };
+            let spoken = sentence < target.sentences.len();
+            self.remember_place(cx);
+            let same_chapter = self.chapter == chapter;
+            if self.playing && spoken {
+                self.cancel_loading();
+                self.select_sentence_with_policy(chapter, sentence, SentenceSelection {
+                    // A chapter opens at its heading and any leading image.
+                    reveal: sentence > 0, play: !self.paused, restart_paused: self.paused,
+                    retarget_chapter_sleep: true, ..Default::default()
+                }, cx);
+                if sentence == 0 && same_chapter { self.reveal_reading_row(0); }
+                return true;
             }
+            self.navigate_stopped(chapter, sentence, if sentence == 0 { crate::sentence_reveal::RevealIntent::OpenChapter }
+                else { crate::sentence_reveal::RevealIntent::Explicit }, cx)
+        }
+        /// Offer a way back for ten seconds. Several jumps in a row keep the first place.
+        fn remember_place(&mut self, cx: &mut Context<Self>) {
+            let Some(book) = self.book.clone() else { return; };
+            if self.jump_origin.as_ref().is_none_or(|(origin, _, _)| !Arc::ptr_eq(origin, &book)) {
+                self.jump_origin = Some((book, self.chapter, self.sentence_index));
+            }
+            self.jump_revision = self.jump_revision.wrapping_add(1);
+            let revision = self.jump_revision;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_secs(10)).await;
+                let _ = this.update(cx, |this, cx| if this.jump_revision == revision {
+                    this.jump_origin = None;
+                    cx.notify();
+                });
+            }).detach();
+        }
+        fn return_from_jump(&mut self, cx: &mut Context<Self>) {
+            let Some((book, chapter, sentence)) = self.jump_origin.take() else { return; };
+            if !self.book.as_ref().is_some_and(|current| Arc::ptr_eq(current, &book)) { return; }
+            self.go_to((chapter, sentence), cx);
+            self.jump_origin = None;
+            cx.notify();
         }
         fn select_adjacent_sentence(&mut self, forward: bool, cx: &mut Context<Self>) {
             self.select_adjacent_sentence_with_paused_session(forward, false, cx);
@@ -1811,9 +2038,10 @@ mod android {
 
         fn skip_approximately_fifteen_seconds(&mut self, forward: bool, cx: &mut Context<Self>) {
             let Some(chapter) = self.book.as_ref().and_then(|book| book.chapters.get(self.chapter)) else { return; };
-            let span = crate::chapter_seek::TimelineSpan::new(chapter.sentences.len(),
-                usize::from(reader_epub::speech_cursor::first_title_is_duplicate(chapter)));
-            let Some(target) = crate::chapter_seek::approximate_skip_in_span(self.sentence_index, span, forward) else { return; };
+            let span = crate::chapter_seek::TimelineSpan::spoken(chapter.sentences.len(),
+                usize::from(reader_epub::speech_cursor::first_title_is_duplicate(chapter)),
+                self.speech_index.as_ref().and_then(|index| index.spoken_before(self.chapter)));
+            let Some(target) = crate::chapter_seek::approximate_skip_in_span(self.sentence_index, &span, forward) else { return; };
             self.seek_and_play(self.chapter, target, true, cx);
         }
 
@@ -2025,22 +2253,22 @@ mod android {
                 cx.notify();
                 return;
             }
-            // Leokani always supplies its own model timings; the alignment
-            // preference affects other voices, not its PCM or cache identity.
+            // Some voices always supply their own model timings; the alignment
+            // preference affects other voices, not their PCM or cache identity.
             // Keep current audio and stopped preparation uninterrupted.
             #[cfg(all(feature = "reader-sentence-cache", any(not(feature = "benchmark"), feature = "benchmark-sentence-cache")))]
-            let auto_playing_leokani = self.voice == audio::Voice::Auto && self.playing
-                && audio::session_uses_leokani(&self.timeline);
+            let auto_playing_timed = self.voice == audio::Voice::Auto && self.playing
+                && audio::session_times_own_words(&self.timeline);
             #[cfg(not(all(feature = "reader-sentence-cache", any(not(feature = "benchmark"), feature = "benchmark-sentence-cache"))))]
-            let auto_playing_leokani = false;
+            let auto_playing_timed = false;
             #[cfg(all(feature = "reader-chapter-preload", any(not(feature = "benchmark"), feature = "benchmark-sentence-cache")))]
-            let auto_preloading_leokani = self.voice == audio::Voice::Auto && !self.playing
-                && self.chapter_preload.as_ref().is_some_and(|handle| handle.uses_leokani());
+            let auto_preloading_timed = self.voice == audio::Voice::Auto && !self.playing
+                && self.chapter_preload.as_ref().is_some_and(|handle| handle.times_own_words());
             #[cfg(not(all(feature = "reader-chapter-preload", any(not(feature = "benchmark"), feature = "benchmark-sentence-cache"))))]
-            let auto_preloading_leokani = false;
-            if self.voice == audio::Voice::Leokani || auto_playing_leokani || auto_preloading_leokani {
+            let auto_preloading_timed = false;
+            if self.voice.model_word_timing() || auto_playing_timed || auto_preloading_timed {
                 self.precise_word_timing = next;
-                if !self.playing { self.status = "Leokani uses its own word timings.".into(); }
+                if !self.playing { self.status = "This voice uses its own word timings.".into(); }
                 cx.notify();
                 return;
             }
@@ -2061,13 +2289,10 @@ mod android {
                 self.status = if next { "Precise word timing on." } else {
                     match self.voice {
                         audio::Voice::Phonon => "Precise word timing off. Phonon highlights sentences only.",
-                        audio::Voice::Paradee | audio::Voice::ParadeeSpeaker(_) => "Precise word timing off. Paradee highlights sentences only.",
                         audio::Voice::Kale(_) => "Precise word timing off. Kale highlights sentences only.",
-                        audio::Voice::Chotu(_) => "Precise word timing off. Chotu highlights sentences only.",
                         #[cfg(feature = "experimental-sky")]
                         audio::Voice::Sky => "Precise word timing off. Sky highlights sentences only.",
-                        audio::Voice::Auto => "Precise word timing off. Voices without built-in timing highlight sentences only.",
-                        audio::Voice::Leokani => "Leokani uses its own word timings.",
+                        _ => "Precise word timing off. Voices without built-in timing highlight sentences only.",
                     }
                 }.into();
             }
@@ -2109,13 +2334,12 @@ mod android {
             if self.leokani_consent.is_some() { return; }
             self.speed_selector_open = false;
             self.compact_tools_open = !self.compact_tools_open;
+            if self.compact_tools_open { Self::watch_app_update(true, cx); }
             if !self.compact_tools_open { self.volume_drag = None; }
             self.sleep_display_generation = self.sleep_display_generation.wrapping_add(1);
             if self.compact_tools_open {
                 self.settings_section = if self.installing { SettingsSection::Voice } else { SettingsSection::Reading };
                 self.settings_scroll.set_offset(gpui::point(px(0.), px(0.)));
-                self.settings_chapter_page = self.book.as_ref().map_or(0, |book|
-                    crate::chapter_paging::for_chapter(book.chapters.len(), self.chapter).index);
                 self.sleep_timer_notice = None;
                 self.set_timeline_drag(None);
                 self.sleep_display_snapshot = audio::sleep_display_snapshot();
@@ -2147,6 +2371,18 @@ mod android {
             }
             cx.notify();
         }
+        fn open_contents(&mut self, cx: &mut Context<Self>) {
+            let Some(book) = self.book.clone() else { return; };
+            if self.compact_tools_open || self.search_open || self.speed_selector_open || self.leokani_consent.is_some() { return; }
+            self.toggle_settings(cx);
+            self.settings_section = SettingsSection::Contents;
+            let current = book.navigation.current(self.chapter, self.sentence_index).unwrap_or(0);
+            let page = crate::chapter_paging::for_chapter(book.navigation.contents.len(), current);
+            self.settings_chapter_page = page.index;
+            // Open at the current chapter, with a few before it for context.
+            self.settings_scroll.scroll_to_top_of_item((current - page.chapters.start).saturating_sub(3));
+            cx.notify();
+        }
         fn select_settings_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
             if !self.compact_tools_open || self.leokani_consent.is_some() || self.settings_section == section {
                 return;
@@ -2166,18 +2402,18 @@ mod android {
         fn change_settings_chapter_page(&mut self, book: &Arc<Book>, expected: usize, target: usize, cx: &mut Context<Self>) {
             if !self.compact_tools_open || self.settings_chapter_page != expected
                 || !self.book.as_ref().is_some_and(|current| Arc::ptr_eq(current, book)) { return; }
-            let page = crate::chapter_paging::page(book.chapters.len(), target);
+            let page = crate::chapter_paging::page(book.navigation.contents.len(), target);
             if page.index != target || target == expected { return; }
             self.settings_chapter_page = target;
+            self.settings_scroll.set_offset(gpui::point(px(0.), px(0.)));
             cx.notify();
         }
         fn select_settings_chapter(&mut self, book: &Arc<Book>, index: usize, expected_page: usize, cx: &mut Context<Self>) {
             if !self.compact_tools_open || self.settings_chapter_page != expected_page
                 || !self.book.as_ref().is_some_and(|current| Arc::ptr_eq(current, book))
-                || !crate::chapter_paging::page(book.chapters.len(), expected_page).chapters.contains(&index) { return; }
-            if self.navigate_stopped(index, 0, crate::sentence_reveal::RevealIntent::OpenChapter, cx) {
-                self.toggle_settings(cx);
-            }
+                || !crate::chapter_paging::page(book.navigation.contents.len(), expected_page).chapters.contains(&index) { return; }
+            let entry = &book.navigation.contents[index];
+            if self.go_to((entry.chapter, entry.sentence), cx) { self.toggle_settings(cx); }
         }
         fn choose_sleep_timer(&mut self, preset: audio::SleepPreset, generation: u64,
             expected: Option<(audio::SleepPreset, u64)>, cx: &mut Context<Self>) -> bool {
@@ -2365,6 +2601,77 @@ mod android {
                 cx.notify();
             }
         }
+        /// The open note, until the reader moves to another chapter or book.
+        fn shown_note(&self) -> Option<(Arc<Book>, usize)> {
+            let (book, index) = self.open_note.as_ref()?;
+            let current = self.book.as_ref().filter(|current| std::ptr::eq(Arc::as_ptr(current), book.as_ptr()))?;
+            (current.navigation.notes.get(*index)?.chapter == self.chapter).then(|| (current.clone(), *index))
+        }
+        /// Show a marker's note without disturbing playback. Tapping it again
+        /// closes the note, and a marker inside a note leads back to the text.
+        #[cfg_attr(not(feature = "reader-sentence-tap"), allow(dead_code))]
+        fn follow_note(&mut self, book: &Arc<Book>, index: usize, cx: &mut Context<Self>) {
+            let Some(note) = book.navigation.notes.get(index) else { return; };
+            if note.back {
+                self.cancel_loading();
+                self.go_to(note.target, cx);
+                return;
+            }
+            let shown = self.shown_note().is_some_and(|(_, shown)| shown == index);
+            self.open_note = (!shown).then(|| (Arc::downgrade(book), index));
+            self.note_scroll.set_offset(gpui::point(px(0.), px(0.)));
+            cx.notify();
+        }
+        fn scroll_note_accessibly(&mut self, forward: bool, cx: &mut Context<Self>) {
+            let current = self.note_scroll.offset();
+            let max = self.note_scroll.max_offset().y.max(px(0.));
+            let step = (self.note_scroll.bounds().size.height * 0.8).max(px(44.));
+            self.note_scroll.set_offset(gpui::point(current.x, (current.y + if forward { -step } else { step }).clamp(-max, px(0.))));
+            cx.notify();
+        }
+        /// The note sits between the text and the player, so its sentence stays in
+        /// view and listening carries on.
+        fn note_card(&self, max_height: gpui::Pixels, font_scale: f32, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+            let (book, index) = self.shown_note()?;
+            let palette = self.reading_theme.palette();
+            let note = &book.navigation.notes[index];
+            let label = book.note_label(note);
+            let text = SharedString::from(book.note_text(note));
+            let button = |id: &'static str, label: &'static str| div().id(id).min_w(px(44.)).min_h(px(44.)).px_2()
+                .flex().flex_shrink_0().items_center().justify_center().text_color(rgb(palette.accent))
+                .role(gpui::Role::Button).focusable().focus_visible(move |style| style.border_2().border_color(rgb(palette.accent)))
+                .aria_label(label);
+            let scroll = |forward: bool| {
+                let reader = cx.weak_entity();
+                move |_: Option<&gpui::accesskit::ActionData>, _: &mut Window, cx: &mut App| {
+                    let _ = reader.update(cx, |this, cx| this.scroll_note_accessibly(forward, cx));
+                }
+            };
+            let target = note.target;
+            // Moving would take speech along with it, so offer it only at rest.
+            let can_move = !self.playing || self.paused;
+            Some(div().id("note-card").flex_shrink_0().mx_3().mb_2().max_h(max_height).flex().flex_col().occlude()
+                .rounded_lg().bg(rgb(palette.sheet)).border_1().border_color(rgb(palette.border)).text_color(rgb(palette.text))
+                .child(div().flex().flex_shrink_0().items_center().pl_4().pr_2().text_sm()
+                    .child(div().id("note-title").flex_1().min_w_0().truncate().role(gpui::Role::Heading).aria_level(2).aria_label(label.clone())
+                        .font_weight(FontWeight::SEMIBOLD).child(label))
+                    .when(can_move, |row| row.child(button("show-note", "Show this note in the book").child("Show in book")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_note = None;
+                            this.cancel_loading();
+                            this.go_to(target, cx);
+                        }))))
+                    .child(button("close-note", "Close note").child("Close")
+                        .on_click(cx.listener(|this, _, _, cx| { this.open_note = None; cx.notify(); }))))
+                .child(div().id("note-text").min_h_0().px_4().pb_3().overflow_y_scroll().track_scroll(&self.note_scroll)
+                    .role(gpui::Role::ScrollView).aria_label(text.clone())
+                    .on_a11y_action(gpui::AccessibleAction::ScrollDown, scroll(true))
+                    .on_a11y_action(gpui::AccessibleAction::ScrollUp, scroll(false))
+                    .font_family(self.reading_font)
+                    .text_size(px(self.reading_text_size as f32 * font_scale * 0.85))
+                    .line_height(gpui::relative(1.5))
+                    .child(text)))
+        }
         fn scroll_notices_accessibly(&mut self, forward: bool, cx: &mut Context<Self>) {
             if (self.book.is_none() && self.progress_save_errors.is_empty()) || self.compact_tools_open || self.search_open || self.speed_selector_open { return; }
             let current = self.notices_scroll.offset();
@@ -2515,7 +2822,7 @@ mod android {
             let confirmed = self.finished_at.as_ref().is_some_and(|(session, chapter, sentence)|
                 Arc::ptr_eq(session, &self.alive) && *chapter == self.chapter && *sentence == self.sentence_index);
             if book.chapters.get(self.chapter).is_some_and(|chapter|
-                crate::reading_progress::chapter_complete(chapter.sentences.len(), self.sentence_index, confirmed)) {
+                crate::reading_progress::chapter_complete(reader_epub::speech_cursor::spoken_end(chapter), self.sentence_index, confirmed)) {
                 self.cancel_chapter_preload();
                 return;
             }
@@ -2695,10 +3002,11 @@ mod android {
             #[cfg(feature = "reader-sentence-tap")]
             { self.tap_rows_revision = self.tap_rows_revision.wrapping_add(1); }
             let (blocks, sentence_rows, requests) = self.book.as_ref()
-                .map(|book| reading_blocks(&book.chapters[self.chapter], self.chapter, book.chapters.len()))
+                .map(|book| reading_blocks(book, self.chapter))
                 .unwrap_or_default();
             self.blocks = Rc::new(blocks);
             self.sentence_rows = sentence_rows;
+            self.silent_scroll = None;
             self.sentence_offsets = self.book.as_ref().and_then(|book| book.chapters.get(self.chapter))
                 .map(|chapter| crate::sentence_offsets::starts(chapter.sentences.iter().map(|sentence| sentence.text.len())))
                 .unwrap_or_default();
@@ -2882,6 +3190,52 @@ mod android {
                 }
             }
         }
+        /// Reading without audio moves the saved position too, as in other
+        /// ebook readers. Paused speech keeps its own place.
+        fn note_silent_scroll(&mut self, cx: &mut Context<Self>) {
+            if self.playing || self.book.is_none() { return; }
+            if self.silent_scroll.replace(Instant::now()).is_some() { return; }
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_millis(300)).await;
+                    let settled = this.update(cx, |this, cx| {
+                        // Opening another chapter or book drops the pending scroll.
+                        let Some(at) = this.silent_scroll else { return true; };
+                        let settled = at.elapsed() >= Duration::from_millis(600);
+                        if settled {
+                            this.silent_scroll = None;
+                            this.adopt_visible_position(cx);
+                        }
+                        settled
+                    });
+                    if settled.unwrap_or(true) { break; }
+                }
+            }).detach();
+        }
+        fn adopt_visible_position(&mut self, cx: &mut Context<Self>) {
+            #[cfg(all(feature = "reader-preload-alignment-handoff", any(not(feature = "benchmark"), feature = "benchmark-sentence-cache")))]
+            if self.pending_play.is_some() { return; }
+            let finished = self.finished_at.as_ref().is_some_and(|(session, chapter, sentence)|
+                Arc::ptr_eq(session, &self.alive) && *chapter == self.chapter && *sentence == self.sentence_index);
+            if self.playing || self.loading || self.book.is_none() || self.timeline_drag.is_some() || finished { return; }
+            let viewport = self.list_state.viewport_bounds();
+            let first = self.list_state.logical_scroll_top().item_ix;
+            let rows: Vec<_> = self.blocks.iter().enumerate().skip(first).map_while(|(index, block)| {
+                let bounds = self.list_state.bounds_for_item(index)?;
+                (bounds.top() < viewport.bottom()).then_some((bounds, block))
+            }).filter_map(|(bounds, block)| match block {
+                ReadingBlock::Text { sentence_ranges, .. } => Some(crate::reading_position::Row {
+                    top: f32::from(bounds.top()), height: f32::from(bounds.size.height), sentences: sentence_ranges }),
+                _ => None,
+            }).collect();
+            let Some(sentence) = crate::reading_position::after_scroll(&rows, self.sentence_index,
+                f32::from(viewport.top()), f32::from(viewport.bottom())) else { return; };
+            self.sentence_index = sentence;
+            #[cfg(all(feature = "reader-chapter-preload", any(not(feature = "benchmark"), feature = "benchmark-sentence-cache")))]
+            self.refresh_chapter_preload(cx);
+            let _ = self.persist_progress(cx);
+            cx.notify();
+        }
         fn block_for_sentence(&self, sentence_index: usize) -> Option<usize> {
             self.sentence_rows.get(sentence_index).copied().flatten()
         }
@@ -2893,7 +3247,8 @@ mod android {
             let visible = self.list_state.bounds_for_item(index).is_some_and(|bounds|
                 bounds.bottom() > viewport.top() && bounds.top() < viewport.bottom());
             if visible {
-                self.list_state.scroll_to_reveal_item(index);
+                // The glide brings a row on screen to its place without a jump.
+                if !(self.follow_reading && self.playing) { self.list_state.scroll_to_reveal_item(index); }
             } else {
                 self.list_state.scroll_to(gpui::ListOffset { item_ix: index, offset_in_item: px(0.) });
             }
@@ -2903,6 +3258,7 @@ mod android {
         /// images; an explicit selection may reveal sentence zero itself.
         fn request_sentence_reveal(&mut self, intent: crate::sentence_reveal::RevealIntent) {
             self.sentence_reveal.cancel();
+            if self.follow_reading && self.playing { return; }
             if !crate::sentence_reveal::should_reveal(self.sentence_index, intent)
                 || self.block_for_sentence(self.sentence_index).is_none() {
                 return;
@@ -2912,6 +3268,22 @@ mod android {
                 .and_then(|chapter| crate::reading_layout::target_offset(chapter, self.sentence_index))
             else { return; };
             self.sentence_reveal.request(self.chapter, self.sentence_index, offset);
+        }
+        /// The place being read: the spoken word, or the start of its sentence
+        /// until a word is known. A gap between words keeps the last one.
+        fn follow_place(&mut self) -> Option<(usize, bool)> {
+            let sentence = (self.chapter, self.sentence_index);
+            if self.follow_line.as_ref().is_none_or(|line| line.sentence != sentence) {
+                let start = self.book.as_ref()
+                    .and_then(|book| book.chapters.get(self.chapter))
+                    .and_then(|chapter| crate::reading_layout::target_offset(chapter, self.sentence_index))?;
+                self.follow_line = Some(FollowLine { sentence, start, word: None });
+            }
+            let line = self.follow_line.as_mut()?;
+            if let Some(word) = self.active_word.as_ref().filter(|word| word.start >= line.start) {
+                line.word = Some(word.start);
+            }
+            Some((line.word.unwrap_or(line.start), line.word.is_some()))
         }
         /// Resuming follow must reveal the selected sentence even when its
         /// paragraph already intersects the viewport and has no word timing.
@@ -2988,7 +3360,7 @@ mod android {
             let sentence_finished = self.finished_at.as_ref().is_some_and(|(session, c, s)|
                 Arc::ptr_eq(session, &self.alive) && *c == self.chapter && *s == self.sentence_index);
             let completed_chapter_ms = crate::reading_progress::chapter_complete(
-                chapter.sentences.len(), self.sentence_index, sentence_finished)
+                reader_epub::speech_cursor::spoken_end(chapter), self.sentence_index, sentence_finished)
                 .then(|| self.chapter_clock.at_ms(self.chapter, self.sentence_index)).flatten();
             let progress = Progress { sentence_finished, completed_chapter_ms,
                 chapter_id: chapter.id.clone(),
@@ -3148,6 +3520,14 @@ mod android {
                                                 })
                                                 .on_click(cx.listener(move |this, _, _, cx| this.load_book(open.clone(), false, cx))))))
                                 })
+                                .when_some(self.app_update.as_ref().filter(|update| update.waits_for_tap() && !update.local_build())
+                                    .and_then(|update| update.action()), |view, action| view.child(
+                                        div().id("library-app-update").min_h(px(44.)).mb_3().px_4().rounded_md().flex().items_center().justify_between()
+                                            .bg(rgb(palette.bar)).text_sm().role(gpui::Role::Button).focusable()
+                                            .aria_label(format!("A new version is ready. {action}"))
+                                            .child("A new version is ready")
+                                            .child(div().text_color(rgb(palette.accent)).child(action))
+                                            .on_click(cx.listener(|this, _, _, cx| this.act_on_app_update(cx)))))
                                 .child(div()
                                     .when(compact, |actions| actions.flex().items_center().gap_3())
                                     .child(div().id("open").min_h(px(52.)).rounded_md()
@@ -4093,6 +4473,7 @@ mod android {
                 let job = self.active_job.load(Ordering::Acquire);
                 if let Some(command) = audio::request_playback(job, self.paused) {
                     self.playback_command.request(command, Instant::now());
+                    if let Some(wake) = &self.playback_wake { let _ = wake.force_send(Instant::now()); }
                     self.paused = !self.paused;
                     self.follow_manual_suspension.pause_changed(self.paused, Instant::now());
                     self.finish_estimate = None;
@@ -4238,7 +4619,7 @@ mod android {
                 let finished = self.finished_at.as_ref().is_some_and(|(session, chapter, sentence)|
                     Arc::ptr_eq(session, &self.alive) && *chapter == self.chapter && *sentence == self.sentence_index);
                 let next = self.book.as_ref().filter(|book| finished && book.chapters.get(self.chapter)
-                    .is_some_and(|chapter| self.sentence_index.checked_add(1) == Some(chapter.sentences.len())))
+                    .is_some_and(|chapter| self.sentence_index.checked_add(1) == Some(reader_epub::speech_cursor::spoken_end(chapter))))
                     .and_then(|book| {
                         crate::sentence_navigation::adjacent_spoken_by(book.chapters.len(), |index| book.chapters[index].sentences.len(), self.chapter, self.sentence_index, true,
                             |chapter| crate::sentence_navigation::candidate_chapter(self.chapter, chapter, book.chapters[chapter].linear),
@@ -4347,8 +4728,10 @@ mod android {
                 cx.background_executor().timer(Duration::from_secs(3)).await;
                 #[cfg(feature = "diagnostic-queue-audit")]
                 let mut audit_sequence = 0u64;
+                let (mut unchanged, mut paused) = (0u32, false);
                 while queue_alive.load(Ordering::Acquire) {
-                    cx.background_executor().timer(Duration::from_millis(120)).await;
+                    cx.background_executor().timer(Duration::from_millis(
+                        crate::highlight_poll::queue_delay_ms(unchanged, paused))).await;
                     #[cfg(feature = "diagnostic-queue-audit")]
                     let audit_sample = { audit_sequence += 1; audit_sequence };
                     let shared = queue_timeline.clone();
@@ -4373,7 +4756,8 @@ mod android {
                         Some((queue, pace, retained, sleep_warning, job, voice_loading, startup_buffer))
                     }).await;
                     let Some((snapshot, estimate, retained, sleep_warning, _job, voice_loading, startup_buffer)) = snapshot else { continue; };
-                    if this.update(cx, |this, cx| {
+                    let Ok(changed) = this.update(cx, |this, cx| {
+                        paused = this.paused;
                         if crate::poll_gate::is_live_session(&this.alive, &queue_alive) {
                             #[cfg(all(feature = "reader-sentence-cache", any(not(feature = "benchmark"), feature = "benchmark-sentence-cache")))]
                             let retained_changed = retained.as_ref().is_some_and(|inventory|
@@ -4387,7 +4771,7 @@ mod android {
                             let next_sleep_warning = if this.sleep_warning_dismissed { None } else { sleep_warning };
                             if this.queue_view == snapshot && this.estimated_sentence_ms == estimate && !retained_changed
                                 && this.sleep_warning == next_sleep_warning && this.playback_voice_loading == voice_loading
-                                && this.startup_buffer == startup_buffer { return; }
+                                && this.startup_buffer == startup_buffer { return false; }
                             this.queue_view = snapshot;
                             this.playback_voice_loading = voice_loading;
                             this.startup_buffer = startup_buffer;
@@ -4402,7 +4786,9 @@ mod android {
                             this.observe_alignment_history();
                             cx.notify();
                         }
-                    }).is_err() { break; }
+                        true
+                    }) else { break; };
+                    unchanged = if changed { 0 } else { unchanged.saturating_add(1) };
                 }
             }).detach();
             let watch_alive = alive.clone();
@@ -4420,6 +4806,7 @@ mod android {
             });
             let (sample_tx, sample_rx) = async_channel::bounded(1);
             let (earlier_tx, earlier_rx) = async_channel::bounded(1);
+            self.playback_wake = Some(earlier_tx.clone());
             let sample_alive = watch_alive.clone();
             let sample_timeline = watch_timeline.clone();
             let sample_job = active_job.clone();
@@ -4435,6 +4822,7 @@ mod android {
                 let mut motion_check = Instant::now() - Duration::from_secs(1);
                 let mut motion = false;
                 let mut brief_sample = None;
+                let mut idle = crate::highlight_poll::IdlePoll::default();
                 let mut word_paint_clock = crate::highlight_transition::WordPaintClock::default();
                 #[cfg(feature = "benchmark-highlight-observe")]
                 let mut poll_summary = (0u64, 0u64, 0u64, 0u64);
@@ -4547,7 +4935,8 @@ mod android {
                             (frame, word_frame, paused, awaiting_output, current, gap_word, segment, presented, ahead, ready, timeline.completion.snapshot(), played, timeline.warning.clone(), preparation, next_poll_ms)
                         };
                         audio::observe_sleep_frame(sleep_epoch, &sample_alive, frame);
-                        let next_poll_at = sampled_at + Duration::from_millis(next_poll_ms);
+                        let next_poll_at = sampled_at + Duration::from_millis(
+                            idle.delay_ms(paused && !check_command_ack, frame, sampled_at, next_poll_ms));
                         Some((next_poll_at, (frame, word_frame, paused, awaiting_output, motion, current, gap_word, segment,
                             presented, ahead, ready, completed, played, warning, preparation, command_ack)))
                     })();
@@ -4660,9 +5049,9 @@ mod android {
                                         changed |= this.timeline_details_open && clock_changed;
                                         if old_elapsed != new_elapsed && this.chapter == chapter && this.sentence_index == sentence {
                                             if let Some(counts) = this.speech_index.as_ref().and_then(|index| index.counts(chapter, sentence)) {
-                                                let total = this.book.as_ref().and_then(|book| book.chapters.get(chapter))
-                                                    .map_or(sentence, |ch| ch.sentences.len());
-                                                let start = total.saturating_sub(counts.chapter_total);
+                                                let (start, total) = this.book.as_ref().and_then(|book| book.chapters.get(chapter))
+                                                    .map_or((0, sentence), |chapter| (usize::from(
+                                                        reader_epub::speech_cursor::first_title_is_duplicate(chapter)), chapter.sentences.len()));
                                                 let range = sentence.max(start)..total;
                                                 let chapter_audio = this.chapter_durations(chapter, range.clone());
                                                 let chapter_left = counts.chapter_total.saturating_sub(counts.chapter_before);
@@ -4759,26 +5148,13 @@ mod android {
                                                     item_ix: block,
                                                     offset_in_item: px(0.),
                                                 });
-                                                this.request_sentence_reveal(crate::sentence_reveal::RevealIntent::Explicit);
                                             }
                                         }
                                         changed = true;
                                     } else if this.sentence_index != sentence {
-                                        let previous_block = this.block_for_sentence(this.sentence_index);
+                                        // The next paint measures it and glides there.
                                         this.sentence_index = sentence;
                                         changed = true;
-                                        if this.follow_reading {
-                                            if let Some(block) = this.block_for_sentence(sentence) {
-                                                // Bring a new row into layout before measuring its
-                                                // sentence. Avoid resetting a row already in view.
-                                                if previous_block != Some(block) {
-                                                    this.reveal_reading_row(block);
-                                                }
-                                                // Position the measured sentence once, whether or not
-                                                // word timing is available for this segment.
-                                                this.request_sentence_reveal(crate::sentence_reveal::RevealIntent::Explicit);
-                                            }
-                                        }
                                     }
                                 }
                                 if completion_changed || old_chapter != this.chapter {
@@ -4790,7 +5166,7 @@ mod android {
                                 }
                                 {
                                     let total = this.book.as_ref().and_then(|book| book.chapters.get(this.chapter))
-                                        .map_or(0, |chapter| chapter.sentences.len());
+                                        .map_or(0, reader_epub::speech_cursor::spoken_end);
                                     let key = (this.chapter, this.sentence_index);
                                     let confirmed = completion_seen.contains(&key);
                                     let already_marked = this.finished_at.as_ref().is_some_and(|(session, chapter, sentence)|
@@ -4907,13 +5283,6 @@ mod android {
                                     segment.is_some(),
                                 ) {
                                     this.status = status;
-                                    // A wrapped alignment warning can shrink the
-                                    // viewport after the initial sentence reveal.
-                                    // Without a word callback, reveal it again
-                                    // against the newly measured viewport.
-                                    if this.follow_reading && last_sampled_word.is_none() {
-                                        this.request_sentence_reveal(crate::sentence_reveal::RevealIntent::Explicit);
-                                    }
                                     changed = true;
                                 }
                                 #[cfg(feature = "benchmark-leokani-primed-observe")]
@@ -5177,18 +5546,28 @@ mod android {
             }
         }
 
-        fn open(&mut self, cx: &mut Context<Self>) {
+        fn open(&mut self, cx: &mut Context<Self>) { self.open_from(BookSource::Picker, cx); }
+
+        fn open_from(&mut self, source: BookSource, cx: &mut Context<Self>) {
             #[cfg(all(feature = "reader-preload-alignment-handoff", any(not(feature = "benchmark"), feature = "benchmark-sentence-cache")))]
             self.cancel_pending_play();
-            if self.loading || self.removing {
+            let shared = matches!(source, BookSource::Shared(_));
+            if (self.loading && !shared) || self.removing {
                 return;
             }
+            self.cancel_loading();
             self.library_import_error = None;
             self.cancel_library_work();
             #[cfg(all(feature = "reader-chapter-preload", any(not(feature = "benchmark"), feature = "benchmark-sentence-cache")))]
             { self.cancel_chapter_preload(); }
             self.cancel_session_preserving_completion();
             let pending = self.persist_progress(cx);
+            if shared {
+                self.compact_tools_open = false;
+                // Leave the open book as its back button does. The snapshot
+                // above still covers it if this is the same book again.
+                if self.book.is_some() { self.show_library(cx); }
+            }
             let pending_revision = pending.as_ref().and_then(|(id, _)| {
                 self.save_order.1.lock().ok().and_then(|revisions| revisions.get(id).copied())
             });
@@ -5209,22 +5588,28 @@ mod android {
                 let result = cx
                     .background_executor()
                     .spawn(async move {
-                        let options = gpui_mobile::packages::file_selector::OpenFileOptions {
-                            accept_type_groups: vec![
-                                gpui_mobile::packages::file_selector::TypeGroup {
-                                    label: "EPUB books".into(),
-                                    mime_types: vec!["application/epub+zip".into()],
+                        let path = match source {
+                            BookSource::Shared(copy) => copy?,
+                            BookSource::Picker => {
+                                let options = gpui_mobile::packages::file_selector::OpenFileOptions {
+                                    accept_type_groups: vec![
+                                        gpui_mobile::packages::file_selector::TypeGroup {
+                                            label: "EPUB books".into(),
+                                            mime_types: vec!["application/epub+zip".into()],
+                                            ..Default::default()
+                                        },
+                                    ],
                                     ..Default::default()
-                                },
-                            ],
-                            ..Default::default()
+                                };
+                                let Some(file) = gpui_mobile::packages::file_selector::open_file(&options)?
+                                else {
+                                    return Ok::<_, String>(None);
+                                };
+                                std::path::PathBuf::from(file.path)
+                            }
                         };
-                        let Some(file) = gpui_mobile::packages::file_selector::open_file(&options)?
-                        else {
-                            return Ok::<_, String>(None);
-                        };
-                        let bytes = std::fs::read(&file.path).map_err(|e| e.to_string());
-                        let _ = std::fs::remove_file(&file.path);
+                        let bytes = std::fs::read(&path).map_err(|e| e.to_string());
+                        let _ = std::fs::remove_file(&path);
                         let bytes = bytes?;
                         let (entry, mut book) = library.import_with_book(
                             &bytes,
@@ -5375,6 +5760,16 @@ mod android {
     }
     impl Render for Reader {
         fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let follow_place = if self.follow_reading && self.playing { self.follow_place() } else { None };
+            let follow_distance = self.follow_scroll.distance();
+            if self.follow_scroll.schedule(follow_place.is_some()) {
+                cx.on_next_frame(_window, |this, _, cx| {
+                    let row = this.block_for_sentence(this.sentence_index);
+                    if this.follow_scroll.frame(&this.list_state, this.follow_reading && this.playing, row, this.highlight_motion) {
+                        cx.notify();
+                    }
+                });
+            }
             let same_chapter_book = match (&self.chapter_control_book, &self.book) {
                 (None, None) => true,
                 (Some(old), Some(current)) => old.upgrade().is_some_and(|old| Arc::ptr_eq(&old, current)),
@@ -5474,8 +5869,7 @@ mod android {
                 .as_ref()
                 .map(|book| {
                     (
-                        book.chapters.get(self.chapter).map(|chapter| chapter.title.trim())
-                            .filter(|title| !title.is_empty()).unwrap_or(&book.title).to_string(),
+                        book.place_name(self.chapter, self.sentence_index),
                         book.author.clone(),
                     )
                 })
@@ -5528,8 +5922,9 @@ mod android {
                     .on_click(move |_, _, cx| install(cx))
             };
             let system_navigation_padding = px(21.);
-            let can_previous_chapter = self.book.is_some() && self.chapter > 0;
-            let can_next_chapter = self.book.as_ref().is_some_and(|book| self.chapter + 1 < book.chapters.len());
+            let status_bar_height = status_bar_height();
+            let can_previous_chapter = self.adjacent_chapter(false).is_some();
+            let can_next_chapter = self.adjacent_chapter(true).is_some();
             let reader_controls_blocked = self.compact_tools_open || self.search_open || self.speed_selector_open
                 || self.leokani_consent.is_some();
             let stats_keyboard = self.timeline_details_open && !reader_controls_blocked;
@@ -5632,9 +6027,7 @@ mod android {
                 let played_sentences = self.played_sentences.clone();
                 let revision = self.highlight_revision;
                 let follow_reader = cx.weak_entity();
-                let follow_session = self.alive.clone();
                 let follow_list = self.list_state.clone();
-                let follow_enabled = self.follow_reading && self.playing;
                 let follow_position = self.follow_position;
                 let follow_chapter = self.chapter;
                 let sentence_reveal = self.sentence_reveal.pending();
@@ -5661,34 +6054,32 @@ mod android {
                     if index == blocks.len() {
                         let Some(book) = reveal_book.clone() else { return div().into_any_element(); };
                         let chapter = follow_chapter;
-                        let title = book.chapters.get(chapter).map(|entry| entry.title.trim())
-                            .filter(|title| !title.is_empty()).map(str::to_owned)
-                            .unwrap_or_else(|| format!("Chapter {}", chapter + 1));
-                        let end = format!("End of {title}");
+                        let end = format!("End of {}", book.place_name(chapter, usize::MAX));
                         let mut footer = div().w_full().border_t_1().border_color(rgb(palette.border))
                             .pt_6().pb_8().flex().flex_col().items_center().gap_4()
                             .text_center().text_sm().text_color(rgb(palette.muted))
                             .child(div().id("reading-end-label").role(gpui::Role::Label).aria_label(end.clone()).child(end));
                         if chapter + 1 < book.chapters.len() {
+                            let next = format!("Next: {}", book.place_name(chapter + 1, 0));
                             let reader = follow_reader.clone();
                             let book = Some(book);
                             let accessible_reader = reader.clone();
                             let accessible_book = book.clone();
                             footer = footer.child(div().id(format!("continue-next-chapter-{chapter_control_revision}"))
                                 .min_h(px(44.)).px_5().flex().items_center().justify_center().rounded_md()
-                                .role(gpui::Role::Button).aria_label("Continue to next chapter")
+                                .max_w_full().role(gpui::Role::Button).aria_label(next.clone())
                                 .when(!reader_controls_blocked, |button| button.focusable())
                                 .aria_disabled(reader_controls_blocked)
                                 .bg(rgb(palette.button)).text_color(rgb(palette.button_text))
-                                .child("Continue to next chapter  ›")
+                                .child(div().min_w_0().truncate().child(next)).child(div().flex_shrink_0().child("  ›"))
                                 .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
                                     let _ = accessible_reader.update(cx, |this, cx| {
-                                        this.navigate_footer_chapter(&accessible_book, chapter, true, cx);
+                                        this.open_place(&accessible_book, chapter, (chapter + 1, 0), cx);
                                     });
                                 })
                                 .on_click(move |_, _, cx| {
                                     let _ = reader.update(cx, |this, cx| {
-                                        this.navigate_footer_chapter(&book, chapter, true, cx);
+                                        this.open_place(&book, chapter, (chapter + 1, 0), cx);
                                     });
                                 }));
                         } else {
@@ -5699,17 +6090,12 @@ mod android {
                         return div().w_full().px_5().pt_12().child(footer).into_any_element();
                     }
                     match &blocks[index] {
-                        ReadingBlock::ChapterHeader { title, chapter, total } => div()
+                        ReadingBlock::ChapterHeader { title } => div()
                             .w_full().px_4().flex().flex_col().items_center().gap(title_gap)
                             .when(compact, |header| header.pt_1())
                             .when(!compact, |header| header.pt_4())
                             .when(compact_chapter_heading, |header| header.pt_0())
                             .pb(if title.is_none() || compact_chapter_heading { title_gap } else { title_bottom })
-                            .child({
-                                let number = format!("Chapter {} of {}", chapter + 1, total);
-                                div().id("reading-chapter-number").role(gpui::Role::Label).aria_label(number.clone())
-                                    .text_xs().line_height(gpui::rems(1.)).text_color(rgb(palette.muted)).child(number.to_uppercase())
-                            })
                             .when_some(title.as_ref().filter(|_| !compact_chapter_heading), |header, title| {
                                 let mut heading = chapter_title_style(div().w_full());
                                 heading.text_style().font_fallbacks = reading_fallbacks.clone();
@@ -5721,9 +6107,12 @@ mod android {
                             text,
                             global_start,
                             sentence_ranges,
+                            #[cfg(feature = "reader-sentence-tap")]
+                            taps,
                             formatting,
                             kind,
                             level,
+                            indent,
                             chapter_heading,
                         } => {
                             let unavailable_background = reading_theme.unavailable_sentence_background();
@@ -5742,7 +6131,6 @@ mod android {
                                 (Some(*sentence) != selected_sentence && played_sentences.contains(&(reading_chapter, *sentence)))
                                     .then(|| range.clone())
                             }).collect();
-                            let follow_global = active.clone();
                             let active = active.as_ref().and_then(|range| {
                                 let start = range.start.max(*global_start);
                                 let end = range.end.min(*global_start + text.len());
@@ -5765,15 +6153,22 @@ mod android {
                                 });
                             let animate = motion && fade.is_some() && (active.is_some() || previous.is_some());
                             let text_element = StyledText::new(text.clone()).with_highlights(paragraph_highlights(
-                                formatting, active.clone(), spoken, sentence_active, &played, &backgrounds,
-                                reading_theme.sentence_underline(), palette.text, palette.muted,
+                                formatting, active.clone(), spoken, sentence_active.clone(), &played, &backgrounds,
+                                palette.text, palette.muted, palette.accent,
                             ));
                             let follow_layout = text_element.layout().clone();
-                            let follow_local = active.clone();
+                            let follow_local = follow_place.and_then(|(offset, word_known)| {
+                                let local = offset.checked_sub(*global_start)
+                                    .filter(|local| *local < text.len() && text.is_char_boundary(*local))?;
+                                let end = (!word_known).then(||
+                                    crate::sentence_reveal::sentence_end_offset(local, text, sentence_ranges)).flatten();
+                                Some((local, end))
+                            });
                             let sentence_local = sentence_reveal.and_then(|request|
                                 crate::sentence_reveal::local_offset(request, *global_start, text)
-                                    .map(|local| (request, local,
-                                        crate::sentence_reveal::sentence_end_offset(local, text, sentence_ranges))));
+                                    .map(|local| (request, local)));
+                            let sentence_band = sentence_active.map(|range|
+                                (range, gpui::Hsla::from(rgb(reading_theme.sentence_background()))));
                             let marks = move |progress| {
                                 let (current_alpha, previous_alpha) = if animate {
                                     let now = Instant::now();
@@ -5784,7 +6179,8 @@ mod android {
                                         progress, fraction_remaining(previous_until), fraction_remaining(active_until),
                                     )
                                 } else { (1., 0.) };
-                                word_backgrounds(active.clone(), previous.clone(), word_color, current_alpha, previous_alpha)
+                                sentence_band.clone().into_iter().chain(
+                                    word_backgrounds(active.clone(), previous.clone(), word_color, current_alpha, previous_alpha))
                             };
                             let animation = || Animation::new(fade_duration).with_max_fps(60.);
                             #[cfg(not(feature = "reader-sentence-tap"))]
@@ -5799,8 +6195,7 @@ mod android {
                             };
                             #[cfg(feature = "reader-sentence-tap")]
                             let highlighted = if let Some(book) = tap_book.as_ref() {
-                                let ranges = Rc::new(sentence_ranges.clone());
-                                tappable_text(index, text_element, ranges, tap_reader.clone(), book.clone(), tap_chapter)
+                                tappable_text(index, text_element, taps.clone(), tap_reader.clone(), book.clone(), tap_chapter)
                                     .with_animation(
                                         gpui::ElementId::named_usize(format!("reading-word-tap-{tap_rows_revision}"), index),
                                         animation(),
@@ -5830,6 +6225,7 @@ mod android {
                                 .font_family(reading_font)
                                 .text_size(px(text_size))
                                 .line_height(px(text_size * if font_scale >= 1.75 { 1.55 } else { 1.9 }))
+                                .when(kind.as_deref() == Some(crate::reading_layout::LINE), |view| view.pb_0())
                                 .when(kind.as_deref() == Some("paragraph"), |view| {
                                     let gap = if font_scale >= 1.75 { 1.25 } else { 1.5 };
                                     view.pb(px(text_size * gap))
@@ -5849,11 +6245,12 @@ mod android {
                                     view.pl_6().text_color(rgb(palette.quote))
                                 })
                                 .when(kind.as_deref() == Some("list-item"), |view| view.pl_6())
+                                .when(*indent != 0, |view| view.pl(px(20. + crate::reading_layout::indent_width(*indent, text_size))))
                                 .child(highlighted)
                                 .when(kind.as_deref() == Some("blockquote"), |view| view.child(
                                     div().absolute().left(px(14.)).top_0().bottom(px(16.))
                                         .w(px(2.)).bg(rgb(palette.muted))));
-                            let row = if let Some((request, local_start, local_end)) = sentence_local {
+                            let row = if let Some((request, local_start)) = sentence_local {
                                 let weak = follow_reader.clone();
                                 let book = reveal_book.clone();
                                 let list = follow_list.clone();
@@ -5865,19 +6262,11 @@ mod android {
                                         let offset = list.logical_scroll_top();
                                         let y: f32 = position.y.into();
                                         let line_height: f32 = follow_layout.line_height().into();
-                                        let sentence_height = local_end.and_then(|end| follow_layout.position_for_index(end))
-                                            .map(|end| { let bottom_y: f32 = end.y.into(); (bottom_y - y).max(0.) + line_height })
-                                            .filter(|height| height.is_finite() && *height >= line_height)
-                                            .unwrap_or(line_height);
                                         let top: f32 = viewport.top().into();
                                         let bottom: f32 = viewport.bottom().into();
                                         if ![y, line_height, top, bottom].iter().all(|value| value.is_finite())
                                             || line_height <= 0. || bottom <= top { return; }
-                                        let delta = if follow_enabled {
-                                            crate::reading_follow::position_delta(y, sentence_height, top, bottom, follow_position)
-                                        } else {
-                                            crate::reading_follow::reveal_delta(y, line_height, top, bottom)
-                                        }.unwrap_or(0.);
+                                        let delta = crate::reading_follow::reveal_delta(y, line_height, top, bottom).unwrap_or(0.);
                                         window.on_next_frame(move |_, app| {
                                             let _ = weak.update(app, |reader, cx| {
                                                 let current = reader.list_state.logical_scroll_top();
@@ -5886,9 +6275,7 @@ mod android {
                                                 let unchanged = reader.list_state.viewport_bounds() == viewport
                                                     && current.item_ix == offset.item_ix
                                                     && current.offset_in_item == offset.offset_in_item
-                                                    && reader.reading_text_size as f32 * reader.system_font_scale == text_size
-                                                    && (!follow_enabled || (reader.follow_reading && reader.playing
-                                                        && reader.follow_position == follow_position));
+                                                    && reader.reading_text_size as f32 * reader.system_font_scale == text_size;
                                                 if reader.sentence_reveal.complete_if_current(request, same_book,
                                                     reader.chapter, reader.sentence_index, unchanged) {
                                                     if delta != 0. { reader.list_state.scroll_by(px(delta)); }
@@ -5898,41 +6285,23 @@ mod android {
                                         });
                                     },
                                 ).absolute().inset_0())
-                            } else if follow_enabled && follow_local.is_some() && follow_global.is_some() {
-                                let weak = follow_reader.clone();
-                                let session = follow_session.clone();
+                            } else if let Some((start, end)) = follow_local {
                                 let list = follow_list.clone();
-                                let local_start = follow_local.unwrap().start;
-                                let global = follow_global.unwrap();
+                                let distance = follow_distance.clone();
                                 // An item may be constructed only to measure it; observe
                                 // the canvas paint instead, after actual text prepaint.
                                 row.child(gpui::canvas(
                                     |_, _, _| (),
-                                    move |_, (), window, _| {
-                                        let Some(position) = follow_layout.position_for_index(local_start) else { return; };
+                                    move |_, (), _, _| {
+                                        let Some(position) = follow_layout.position_for_index(start) else { return; };
                                         let viewport = list.viewport_bounds();
-                                        let offset = list.logical_scroll_top();
-                                        let Some(delta) = crate::reading_follow::follow_line_delta(
-                                            position.y.into(), follow_layout.line_height().into(),
-                                            viewport.top().into(), viewport.bottom().into(),
-                                        ) else { return; };
-                                        window.on_next_frame(move |_, app| {
-                                            let _ = weak.update(app, |reader, cx| {
-                                                let current = reader.list_state.logical_scroll_top();
-                                                if reader.follow_reading && reader.playing
-                                                    && reader.chapter == follow_chapter
-                                                    && reader.highlight_revision == revision
-                                                    && reader.active_word.as_ref() == Some(&global)
-                                                    && crate::poll_gate::is_live_session(&reader.alive, &session)
-                                                    && reader.list_state.viewport_bounds() == viewport
-                                                    && current.item_ix == offset.item_ix
-                                                    && current.offset_in_item == offset.offset_in_item
-                                                {
-                                                    reader.list_state.scroll_by(px(delta));
-                                                    cx.notify();
-                                                }
-                                            });
-                                        });
+                                        let line_height = follow_layout.line_height();
+                                        let sentence_height = end.and_then(|end| follow_layout.position_for_index(end))
+                                            .map(|end| f32::from(end.y - position.y + line_height));
+                                        distance.set(crate::reading_follow::line_delta(
+                                            position.y.into(), line_height.into(), sentence_height,
+                                            viewport.top().into(), viewport.bottom().into(), follow_position,
+                                        ));
                                     },
                                 ).absolute().inset_0())
                             } else { row };
@@ -5952,6 +6321,8 @@ mod android {
                             // the image within it avoids late intrinsic aspect
                             // ratio layout shifting the reading position.
                             Some(image) => div()
+                                .id(("reading-illustration", index))
+                                .when(!alt.trim().is_empty(), |frame| frame.role(gpui::Role::Image).aria_label(alt.clone()))
                                 .w_full()
                                 .px_5()
                                 .pb_4()
@@ -6053,6 +6424,9 @@ mod android {
                 Some("Setting up bundled Sky…")
             } else if play_loading {
                 Some(voice_loading.map_or("Loading voice…", |stage| stage.label))
+            } else if compact_player && !short_landscape {
+                // Phones leave these labels out of the page; screen readers still hear them.
+                crate::playback_status::shown_by_transport(&self.status)
             } else { compact_playing.then_some("Playing.") };
             let compact_speed_confirmation = compact_chapter_heading && self.status == crate::playback_status::PLAYBACK_SPEED_SAVED;
             let show_voice_install = self.book.is_some() && !self.installing && !reader_controls_blocked && self.missing_auto_voice();
@@ -6089,6 +6463,11 @@ mod android {
             };
             let reader_status_text = if short_landscape && failure_message.is_some() {
                 String::new()
+            } else if self.book.is_some() && compact_player && !short_landscape
+                && crate::playback_status::shown_by_transport(&self.status).is_some()
+                && failure_message.is_none() && !timing_warning_shown {
+                // Keep the line for reading on phones.
+                String::new()
             } else if show_voice_install && self.status != crate::playback_status::NO_VOICE_INSTALLED {
                 "Install a voice to start listening.".to_owned()
             } else if self.book.is_some() && !compact_playing && !compact_speed_confirmation
@@ -6112,13 +6491,12 @@ mod android {
                         .flex_col()
                         .gap_1()
                         .px_5()
-                        // GPUI Mobile's Android platform currently does not
-                        // expose system-bar insets through Window::insets;
-                        // retain conservative space for the status bar.
-                        .when(compact, |header| header.pt_5().pb_1())
-                        .when(!compact, |header| header.pt_6().pb_3())
-                        .when(compact_library && self.book.is_none(), |header| header.pt(px(24.)).pb_0())
-                        .when(short_landscape, |header| header.pt(px(24.)).pb_0().px_3())
+                        // GPUI Mobile's Android platform does not expose
+                        // system-bar insets through Window::insets.
+                        .when(compact, |header| header.pt(status_bar_height - px(4.)).pb_1())
+                        .when(!compact, |header| header.pt(status_bar_height).pb_3())
+                        .when(compact_library && self.book.is_none(), |header| header.pt(status_bar_height).pb_0())
+                        .when(short_landscape, |header| header.pt(status_bar_height).pb_0().px_3())
                         .when(self.book.is_some() && !short_landscape, |header|
                             header.px_4().border_b_1().border_color(rgb(palette.border)))
                         .child(
@@ -6134,20 +6512,32 @@ mod android {
                                             this.show_library(cx)
                                         }))
                                 ))
-                                .child(div().id("reader-chapter-title").flex_1().min_w_0().truncate()
-                                    .when_some(self.book.as_ref(), |t, book| t.text_sm().text_center().font_weight(gpui::FontWeight::MEDIUM)
-                                        .role(gpui::Role::Heading).aria_level(1)
-                                        .aria_label(format!("{title}. Chapter {} of {}", self.chapter + 1, book.chapters.len())))
-                                    .when(self.book.is_none() && compact, |t| t.text_base())
-                                    .when(self.book.is_none() && !compact, |t| t.text_xl())
-                                    .child(title))
+                                .when(self.book.is_none(), |row| row.child(div().id("reader-chapter-title").flex_1().min_w_0().truncate()
+                                    .when(compact, |t| t.text_base()).when(!compact, |t| t.text_xl()).child(title.clone())))
+                                .when_some(self.book.as_ref(), |row, book| {
+                                    // The title opens the contents, so chapters are one tap away.
+                                    let reader = cx.weak_entity();
+                                    row.child(div().id("reader-chapter-title").flex_1().min_w_0().h(reader_header_height)
+                                        .flex().items_center().justify_center().gap_1().text_sm().font_weight(gpui::FontWeight::MEDIUM)
+                                        .role(gpui::Role::Button).aria_disabled(reader_controls_blocked)
+                                        .aria_label(format!("{title}. Chapter {} of {}", self.chapter + 1, book.chapters.len()))
+                                        .aria_description("Opens the contents")
+                                        .when(!reader_controls_blocked, |button| button.tab_index(0).focus_visible(keyboard_outline))
+                                        .child(div().min_w_0().truncate().child(title))
+                                        .child(div().flex_shrink_0().child(reader_header_icon(ReaderHeaderIcon::Contents, palette.muted)))
+                                        .on_click(cx.listener(|this, _, _, cx| this.open_contents(cx)))
+                                        .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
+                                            let _ = reader.update(cx, |this, cx| this.open_contents(cx));
+                                        }))
+                                })
                                 .when(self.book.is_some(), |row| row.child(
                                     div().id("header-search").w(px(48.)).h(reader_header_height).flex_shrink_0()
                                         .flex().items_center().justify_center()
                                         .role(gpui::Role::Button).focusable().aria_label(if self.search_open { "Close search" } else { "Search in book" })
                                         .when(!reader_controls_blocked, |button| button.track_focus(&self.search_button_focus).focus_visible(keyboard_outline))
                                         .child(reader_header_icon(if self.search_open { ReaderHeaderIcon::Close } else { ReaderHeaderIcon::Search }, palette.text))
-                                        .on_click(cx.listener(|this, _, window, cx| {
+                                        .on_click(cx.listener(|this, event, window, cx| {
+                                            this.search_opened_by_keyboard = matches!(event, gpui::ClickEvent::Keyboard(_));
                                             this.speed_selector_open = false;
                                             if this.search_open { this.close_search(window, cx); }
                                             else {
@@ -6324,7 +6714,9 @@ mod android {
                 ))
                 .children(landscape_voice_loading)
                 .children(reader_playback_recovery)
-                .children(reader_install_notice);
+                .children(reader_install_notice)
+                .children(if tight_ime || self.search_open || details_in_reading_pane { None }
+                    else { self.note_card(visible_height * if short_landscape { 0.5 } else { 0.38 }, font_scale, cx) });
             let mut landscape_status = None;
             let mut landscape_navigation = None;
             let mut compact_follow_prompt = None;
@@ -6347,6 +6739,9 @@ mod android {
                         .and_then(|book| book.chapters.get(self.chapter))
                         .map(|chapter| chapter.sentences.len()).filter(|total| *total > 0)
                     else { return root; };
+                    // Phones in portrait show time and share left, position and
+                    // preloaded speech. Queue counters are in the details panel.
+                    let portrait_readout = compact_player && !short_landscape && !inline_chapter_stats;
                     let chapter = self.chapter;
                     let current = self.sentence_index.min(total - 1);
                     let drag_preview = held_seek.map(|drag| drag.sentence);
@@ -6365,7 +6760,14 @@ mod android {
                     let duplicate_heading = self.book.as_ref().is_some_and(|book|
                         reader_epub::speech_cursor::first_title_is_duplicate(&book.chapters[chapter]));
                     let speakable_start = usize::from(duplicate_heading).min(total);
-                    let speakable_total = total.saturating_sub(speakable_start);
+                    let track_span = crate::chapter_seek::TimelineSpan::spoken(total, speakable_start,
+                        self.speech_index.as_ref().and_then(|index| index.spoken_before(chapter)));
+                    let speakable_total = track_span.len();
+                    // A hidden duplicate title shares its position with the first shown sentence.
+                    let ahead_start = current.max(speakable_start) + 1;
+                    let preloaded_ahead = crate::timeline_runs::ready_from(&track_runs, ahead_start,
+                        |range| track_span.display_range(range).map_or(0, |range| range.len()));
+                    let sentences_ahead = speakable_total - track_span.passed(ahead_start);
                     let remaining = before.max(speakable_start)..total;
                     let durations = self.chapter_durations(chapter, remaining.clone());
                     let book_durations = self.book_durations(chapter, durations);
@@ -6411,9 +6813,8 @@ mod android {
                         });
                         (pace, chapter_time)
                     } else { (None, None) };
-                    let track_span = crate::chapter_seek::TimelineSpan::new(total, speakable_start);
                     let display_current = track_span.display_index(current).unwrap_or(0);
-                    let display_before = before.saturating_sub(speakable_start).min(speakable_total);
+                    let display_before = track_span.passed(before);
                     let display_preview = drag_preview.and_then(|source| track_span.display_index(source));
                     let (prepared, word_timed, aligned) = self.queue_view.prepared_counts_in_range(chapter, speakable_start, total);
                     let (chapter_prepared, chapter_aligned) = self.alignment_history.counts_in_range(chapter, speakable_start, total);
@@ -6497,7 +6898,8 @@ mod android {
                                         waiting, preparing, failed_before, failed_ahead, cache_full, alignment_busy);
                                     let visual = if compact_player {
                                         // The compact activity row carries the waiting count and cache guidance.
-                                        crate::timeline_runs::preload_waiting_status(0, preparing, 0, 0, false, alignment_busy)
+                                        crate::timeline_runs::preload_waiting_status(0, preparing.filter(|_| !portrait_readout),
+                                            0, 0, false, alignment_busy)
                                     } else { status.clone() };
                                     (status, visual)
                                 },
@@ -6534,7 +6936,7 @@ mod android {
                     };
                     let compact_chapter_activity = compact_player && !short_landscape;
                     let audio_readout_gap = px(8.);
-                    let readiness_in_activity = compact_chapter_activity && !inline_chapter_stats && {
+                    let readiness_in_activity = compact_chapter_activity && !inline_chapter_stats && !portrait_readout && {
                         // Reserve room for the chapter's widest counts so queue updates
                         // cannot move the track or take a line from short chapters.
                         let digits = "0".repeat(speakable_total.to_string().len());
@@ -6661,6 +7063,8 @@ mod android {
                     let decrement_scroll = decrement.clone();
                     let increment_horizontal = increment.clone();
                     let decrement_horizontal = decrement.clone();
+                    let (key_span, value_span, drag_span, hover_span, click_span) = (track_span.clone(), track_span.clone(),
+                        track_span.clone(), track_span.clone(), track_span.clone());
                     let settings_open = self.compact_tools_open || self.search_open || self.speed_selector_open
                         || self.leokani_consent.is_some();
                     use crate::timeline_runs::State;
@@ -6739,6 +7143,12 @@ mod android {
                             // Queue and preparation rows can appear just before a tap.
                             // Keep their changing height outside the measured player.
                             let queue = pinned_queue_visual.filter(|_| !checking_retained || inline_chapter_stats || compact_chapter_activity);
+                            // Phones show the counts on the bar; keep only the note that needs action.
+                            let queue = if portrait_readout {
+                                queue.filter(|_| preloaded_ahead < sentences_ahead).and_then(|(summary, extra)| [Some(summary), extra].into_iter().flatten()
+                                    .find(|line| line == crate::timeline_runs::CACHE_FULL)).map(|line| (line, None))
+                            } else { queue };
+                            let compact_live_queue = compact_live_queue.filter(|_| !portrait_readout);
                             let activity = div().id("reader-chapter-activity")
                                 .mx(player_left)
                                 .flex_shrink_0().px(player_gutter)
@@ -6754,8 +7164,8 @@ mod android {
                                 .when_some(compact_completion, |notice, message| notice.child(div().child(message)))
                                 .when_some(chapter_completion, |notice, message| notice.child(div().child(message)))
                                 .when_some(next_chapter_preparation.as_ref(), |notice, label| notice.child(div().child(label.clone())))
-                                .when_some(prepared_earlier_label.as_ref().filter(|_| compact_player), |notice, label| notice.child(div().child(label.clone())))
-                                .when_some(saved_audio_label.as_ref().filter(|_| compact_player), |notice, label| notice.child(div().child(label.clone())))
+                                .when_some(prepared_earlier_label.as_ref().filter(|_| compact_player && !portrait_readout), |notice, label| notice.child(div().child(label.clone())))
+                                .when_some(saved_audio_label.as_ref().filter(|_| compact_player && !portrait_readout), |notice, label| notice.child(div().child(label.clone())))
                                 .when_some(compact_failure.as_ref(), |notice, label| notice.child(div().text_color(rgb(palette.text)).child(label.clone())))
                                 .when_some(oversized_label.as_ref(), |notice, label| notice.child(div().text_color(rgb(palette.text)).child(label.clone())))
                                 .when(waiting_for_audio && startup_buffer.is_none(), |notice| notice.child(
@@ -6818,11 +7228,16 @@ mod android {
                         }
                     };
                     let fill_colors = self.reading_theme.timeline_fill_colors();
-                    let track_colors: Vec<_> = track_runs.iter().filter_map(|run| {
-                        track_span.display_range(run.range.clone()).map(|range| {
-                            (range, track_color(run.state, fill_colors))
-                        })
-                    }).collect();
+                    // Join neighbors of one color so no seam shows between them.
+                    let mut track_colors: Vec<(std::ops::Range<usize>, u32)> = Vec::new();
+                    for run in track_runs.iter() {
+                        let Some(range) = track_span.display_range(run.range.clone()) else { continue; };
+                        let fill = track_color(run.state, fill_colors);
+                        match track_colors.last_mut() {
+                            Some((last, color)) if *color == fill && last.end == range.start => last.end = range.end,
+                            _ => track_colors.push((range, fill)),
+                        }
+                    }
                     let hover_preview = self.timeline_hover.filter(|&(revision, _)| {
                         revision == chapter_control_revision && !settings_open && held_seek.is_none()
                     }).and_then(|(_, index)| {
@@ -6875,7 +7290,7 @@ mod android {
                                 let handled = key_reader.update(cx, |this, cx| {
                                     let current = this.sentence_index.clamp(speakable_start, total - 1);
                                     let Some(target) = crate::chapter_seek::keyboard_seek_target(
-                                        event.keystroke.key.as_str(), current, track_span) else { return false; };
+                                        event.keystroke.key.as_str(), current, &key_span) else { return false; };
                                     if !this.compact_tools_open && !this.search_open && !this.speed_selector_open
                                         && this.leokani_consent.is_none() && this.timeline_drag.is_none() && this.chapter == chapter
                                         && target != current
@@ -6897,7 +7312,7 @@ mod android {
                             .on_a11y_action(gpui::AccessibleAction::SetValue, move |data, _, cx| {
                                 let Some(gpui::accesskit::ActionData::NumericValue(value)) = data else { return; };
                                 let Some(target) = crate::chapter_seek::sentence_at_accessible_value(*value, speakable_total)
-                                    .and_then(|index| track_span.source_index(index)) else { return; };
+                                    .and_then(|index| value_span.source_index(index)) else { return; };
                                 let _ = value_reader.update(cx, |this, cx| {
                                     if this.compact_tools_open || this.search_open || this.speed_selector_open || this.leokani_consent.is_some() || this.chapter != chapter
                                         || !this.book.as_ref().is_some_and(|book| Arc::ptr_eq(book, &value_book)) { return; }
@@ -6908,23 +7323,39 @@ mod android {
                                 let player_height = player_height.clone();
                                 move |bounds, _, window, _| {
                                     let center_y = bounds.origin.y + bounds.size.height * 0.5;
+                                    let (rail_height, radius) = (px(14.), px(5.));
                                     let rail = gpui::Bounds::new(
-                                        gpui::point(bounds.origin.x, center_y - px(4.)),
-                                        gpui::size(bounds.size.width, px(8.)),
+                                        gpui::point(bounds.origin.x, center_y - rail_height * 0.5),
+                                        gpui::size(bounds.size.width, rail_height),
                                     );
-                                    window.paint_quad(gpui::fill(rail, rgb(fill_colors.pending)).corner_radii(px(4.)));
+                                    window.paint_quad(gpui::fill(rail, rgb(fill_colors.pending)).corner_radii(radius));
+                                    // One solid strip: segments meet on whole device pixels.
+                                    let scale = window.scale_factor();
+                                    let edge = |sentence: usize| {
+                                        let x = f32::from(bounds.size.width) * (sentence as f32 / speakable_total as f32);
+                                        px((x * scale).round() / scale)
+                                    };
                                     for (range, fill) in track_colors {
                                         if fill == fill_colors.pending { continue; }
-                                        let left = bounds.size.width * (range.start as f32 / speakable_total as f32);
-                                        let right = bounds.size.width * (range.end as f32 / speakable_total as f32);
-                                        let inset = ((right - left) * 0.16).min(px(1.5));
-                                        let width = right - left - inset * 2.;
-                                        // Keep short colors proportional, even on chapters with hundreds of sentences.
+                                        let (left, right) = (edge(range.start), edge(range.end));
+                                        if right <= left { continue; }
+                                        // Follow the rounded ends, also for a first or last run narrower than the curve.
+                                        let from_end = |x: gpui::Pixels| f32::from(x.min(bounds.size.width - x).max(px(0.)));
+                                        let curve = f32::from(radius);
+                                        let nearest = from_end((left + right) * 0.5);
+                                        let narrow = right - left < radius && nearest < curve;
+                                        let inset = if narrow {
+                                            px(curve - (curve * curve - (curve - nearest).powi(2)).max(0.).sqrt())
+                                        } else { px(0.) };
+                                        let round = |at_end: bool| if at_end && !narrow { radius } else { px(0.) };
+                                        let (first, last) = (round(range.start == 0), round(range.end == speakable_total));
                                         let segment = gpui::Bounds::new(
-                                            gpui::point(bounds.origin.x + left + inset, center_y - px(2.5)),
-                                            gpui::size(width, px(5.)),
+                                            gpui::point(bounds.origin.x + left, center_y - rail_height * 0.5 + inset),
+                                            gpui::size(right - left, rail_height - inset * 2.),
                                         );
-                                        window.paint_quad(gpui::fill(segment, rgb(fill)).corner_radii(px(2.5).min(width * 0.5)));
+                                        window.paint_quad(gpui::fill(segment, rgb(fill)).corner_radii(gpui::Corners {
+                                            top_left: first, bottom_left: first, top_right: last, bottom_right: last,
+                                        }));
                                     }
                                     let marker_fraction = crate::chapter_seek::marker_fraction(
                                         display_current, speakable_total, completed).unwrap_or(0.);
@@ -6935,13 +7366,16 @@ mod android {
                                         gpui::Bounds::new(gpui::point(bounds.origin.x + left, center_y - height * 0.5),
                                             gpui::size(width, height))
                                     };
-                                    let thumb = marker_bounds(marker_fraction, px(3.), px(20.));
-                                    window.paint_quad(gpui::fill(thumb, rgb(palette.text)).corner_radii(px(1.5)));
+                                    // A gap in the bar keeps the thumb readable over every color.
+                                    let gap = marker_bounds(marker_fraction, px(9.), rail_height);
+                                    window.paint_quad(gpui::fill(gap, rgb(palette.bar)));
+                                    let thumb = marker_bounds(marker_fraction, px(4.), px(26.));
+                                    window.paint_quad(gpui::fill(thumb, rgb(palette.text)).corner_radii(px(2.)));
                                     if let Some(fraction) = display_preview.and_then(|target|
                                         crate::chapter_seek::marker_fraction(target, speakable_total, false))
                                     {
-                                        let preview = marker_bounds(fraction, px(2.), px(16.));
-                                        window.paint_quad(gpui::fill(preview, rgb(palette.accent)).corner_radii(px(1.)));
+                                        let preview = marker_bounds(fraction, px(3.), px(26.));
+                                        window.paint_quad(gpui::fill(preview, rgb(palette.accent)).corner_radii(px(1.5)));
                                     }
                                     let reader = drag_reader.clone();
                                     let book = drag_book.clone();
@@ -6957,7 +7391,7 @@ mod android {
                                         }
                                         let fraction = (event.position.x - bounds.origin.x) / bounds.size.width;
                                         let target = crate::chapter_seek::sentence_at_fraction(fraction, speakable_total)
-                                            .and_then(|index| track_span.source_index(index));
+                                            .and_then(|index| drag_span.source_index(index));
                                         #[cfg(feature = "diagnostic-timeline-touch")]
                                         log::info!("timeline_touch phase={:?} start={:?} position={:?} bounds={:?} fraction={fraction} target={target:?}",
                                             event.phase, event.start_position, event.position, bounds);
@@ -7024,7 +7458,7 @@ mod android {
                                         || bounds.size.width <= px(0.) { return; }
                                     let fraction = (event.position.x - bounds.origin.x) / bounds.size.width;
                                     let target = crate::chapter_seek::sentence_at_fraction(fraction, speakable_total)
-                                        .and_then(|index| track_span.source_index(index))
+                                        .and_then(|index| hover_span.source_index(index))
                                         .map(|source| (chapter_control_revision, source));
                                     if target != this.timeline_hover {
                                         this.timeline_hover = target;
@@ -7044,7 +7478,7 @@ mod android {
                                     || bounds.size.width <= px(0.) { return; }
                                 let fraction = (event.position.x - bounds.origin.x) / bounds.size.width;
                                 if let Some(sentence) = crate::chapter_seek::sentence_at_fraction(fraction, speakable_total)
-                                    .and_then(|index| track_span.source_index(index)) {
+                                    .and_then(|index| click_span.source_index(index)) {
                                     this.seek_and_play(chapter, sentence, true, cx);
                                 }
                             })));
@@ -7066,7 +7500,27 @@ mod android {
                                     });
                                 }
                             })
-                            .child(div().flex().flex_row().items_center().justify_between()
+                            .when(portrait_readout, |button| button.pb_1().gap(px(2.))
+                                .child(div().flex().items_center().gap_2()
+                                    .child(div().flex_1().min_w_0().flex().flex_wrap().justify_between().gap_x_3()
+                                        .child(progress_left("compact-chapter-left", "Chapter", chapter_left_label.as_deref(),
+                                            crate::reading_progress::percent_left(display_before, speakable_total), palette))
+                                        .child(progress_left("compact-book-left", "Book", book_left_label.as_deref(),
+                                            book_position.and_then(|(before, total)|
+                                                crate::reading_progress::percent_left(before, total)), palette)))
+                                    .child(div().flex_shrink_0()
+                                        .child(player_icon(PlayerIcon::Details { expanded: self.timeline_details_open }, palette.muted))))
+                                .child(div().flex().flex_wrap().items_center().justify_between().gap_x_3()
+                                    .text_color(rgb(palette.muted))
+                                    .child(div().child(format!("Sentence {} of {speakable_total}", display_current + 1)))
+                                    .when(checking_retained, |row| row.child(div().child("Checking audio…")))
+                                    .when(!checking_retained && sentences_ahead > 0, |row| row.child(
+                                        div().id("compact-preloaded").flex().items_center().gap(px(6.)).role(gpui::Role::Label)
+                                            .aria_label(format!("{preloaded_ahead} of the next {sentences_ahead} sentences preloaded"))
+                                            .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(rgb(fill_colors.retained)))
+                                            .child(div().text_color(rgb(palette.text)).child(format!("{preloaded_ahead}/{sentences_ahead}")))
+                                            .child("preloaded")))))
+                            .when(!portrait_readout, |button| button.child(div().flex().flex_row().items_center().justify_between()
                                 .child(div().min_w_0().flex_1().flex().flex_col().text_color(rgb(palette.text))
                                     .child(div().truncate().font_weight(FontWeight::MEDIUM).child(timeline_visual_summary)))
                                 .child(if compact_player {
@@ -7076,8 +7530,8 @@ mod android {
                                 } else {
                                     div().px_2().flex().items_center().text_color(rgb(palette.accent))
                                         .child(if self.timeline_details_open { "Hide details" } else { "Details" })
-                                }))
-                            .when(compact_player && !inline_chapter_stats, |button| {
+                                })))
+                            .when(compact_player && !inline_chapter_stats && !portrait_readout, |button| {
                                 let estimate = |id, label, value: Option<&str>| {
                                     let value = value.unwrap_or("—");
                                     let value = value.strip_prefix("at least ")
@@ -7104,7 +7558,7 @@ mod android {
                                 .when_some(pinned_queue_visual.as_ref(), |row, (queue, sent)| row.child(div().child(queue.clone()))
                                     .when_some(sent.as_ref(), |row, sent| row.child(div().child(sent.clone()))))
                                 .when_some(compact_live_queue.as_ref(), |row, counts| row.children(counts.iter().cloned().map(|count| div().child(count))))))
-                            .when(!short_landscape && (compact_sentence.is_some() || audio_status.is_some()), |button|
+                            .when(!short_landscape && !portrait_readout && (compact_sentence.is_some() || audio_status.is_some()), |button|
                                 button.child(audio_readout().when_some(audio_status.filter(|_| !compact_player || !self.timeline_details_open), |row, counts|
                                     row.child(div().min_w_0().child(counts)))))
                             .when_some(prepared_earlier_label.filter(|_| short_landscape), |button, label| button.child(
@@ -7159,13 +7613,16 @@ mod android {
                             let stats = div().id("timeline-overview").flex().flex_col().gap_y(px(10.))
                                 .rounded_md().bg(rgb(palette.sheet)).px(px(12.)).py(px(10.))
                                 .when(compact_player && !short_landscape, |card| card.mt(px(6.)))
-                                .children(detail_row(
+                                // The same estimates stay visible just above on phones.
+                                .children((!portrait_readout).then(|| detail_row(
                                     Some(detail_stat("timeline-stat-chapter-left", "Chapter left", chapter_left_status().unwrap_or_else(|| "—".into()))),
                                     Some(detail_stat("timeline-stat-book-left", remaining_scope, book_left_status().unwrap_or_else(|| "—".into()))),
-                                ))
+                                )).flatten())
                                 .children(detail_row(
                                     Some(detail_stat("timeline-stat-tts", "Audio prepared", tts_status())),
-                                    Some(detail_stat("timeline-stat-stt", "Word timing", stt_status().unwrap_or_else(|| "—".into()))),
+                                    Some(detail_stat("timeline-stat-stt", "Word timing", stt_status()
+                                        .or_else(|| (word_timed > 0).then(|| format!("{word_timed}/{speakable_total}")))
+                                        .unwrap_or_else(|| "—".into()))),
                                 ))
                                 .children(detail_row(
                                     Some(detail_stat("timeline-stat-sentence", "Current sentence", format!("{}/{speakable_total}", display_current + 1))),
@@ -7235,12 +7692,11 @@ mod android {
                                 .child(div().flex().flex_col().px(px(12.)).pt(px(12.)).pb(px(20.)).gap_y(px(2.))
                                     .child(detail_heading("Timeline key").id("timeline-stat-key").role(gpui::Role::Label).aria_label("Timeline key"))
                                     .children([
-                                        [(fill_colors.played, "Passed"), (fill_colors.current, "Current")],
-                                        [(fill_colors.timed, "Word timing ready"), (fill_colors.queued, "Queued")],
+                                        [(fill_colors.played, "Played"), (fill_colors.current, "Current")],
+                                        [(fill_colors.retained, "Preloaded"), (fill_colors.timed, "Preloaded, words aligned")],
                                         [(fill_colors.preparing, "Preparing"), (fill_colors.waiting, "Waiting")],
-                                        [(fill_colors.pending, "Not prepared"), (fill_colors.retained, "Audio ready")],
-                                        [(fill_colors.unavailable, "Could not prepare"), (fill_colors.prepared_earlier, "Prepared earlier")],
-                                        [(fill_colors.partly_sent, "Partly sent"), (0, "")],
+                                        [(fill_colors.pending, "Not prepared"), (fill_colors.prepared_earlier, "Prepared earlier")],
+                                        [(fill_colors.unavailable, "Could not prepare"), (0, "")],
                                     ].into_iter().map(|pair| {
                                         div().flex().flex_row().gap_2().children(pair.into_iter().filter(|(_, label)| !label.is_empty()).map(|(color, label)| {
                                             div().flex_1().min_w_0().flex().items_center().gap_2()
@@ -7325,7 +7781,7 @@ mod android {
                         })
                         .when_some(visual_loading_status,
                             |panel, status| panel.child(div().text_color(rgb(palette.muted)).child(status)))
-                        .when_some(preparation_label.as_ref().filter(|_| !(compact_player && self.timeline_details_open)), |panel, label| {
+                        .when_some(preparation_label.as_ref().filter(|_| !portrait_readout && !(compact_player && self.timeline_details_open)), |panel, label| {
                             panel.child(div().text_color(rgb(palette.muted)).child(label.clone()))
                         })
                         .when({
@@ -7432,6 +7888,21 @@ mod android {
                             .children(status)))
                     }
                 })
+                .when_some(self.jump_origin.as_ref().filter(|(book, chapter, sentence)| !self.search_open && !self.compact_tools_open
+                    && (*chapter, *sentence) != (self.chapter, self.sentence_index)
+                    && self.book.as_ref().is_some_and(|current| Arc::ptr_eq(current, book))), |root, (book, chapter, sentence)| {
+                    let label = format!("Back to {}", book.place_name(*chapter, *sentence));
+                    let reader = cx.weak_entity();
+                    root.child(div().flex().flex_shrink_0().justify_center().px(player_gutter).pt_1()
+                        .child(div().id("return-from-jump").min_h(px(44.)).max_w_full().px_4().flex().items_center().gap_2().rounded_full()
+                            .bg(rgb(palette.sheet)).text_sm().text_color(rgb(palette.accent))
+                            .role(gpui::Role::Button).focusable().aria_label(label.clone())
+                            .child(div().flex_shrink_0().child("‹")).child(div().min_w_0().truncate().child(label))
+                            .on_click(cx.listener(|this, _, _, cx| this.return_from_jump(cx)))
+                            .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
+                                let _ = reader.update(cx, |this, cx| this.return_from_jump(cx));
+                            })))
+                })
                 .when(self.book.is_some() && (show_sentence_navigation || follow_suspended)
                     && (!compact_player || !self.search_open || !keyboard_visible), |root| {
                     let navigation = div()
@@ -7439,9 +7910,9 @@ mod android {
                         .flex_row()
                         .when(pin_footer, |row| row.flex_shrink_0())
                         .when(show_sentence_navigation, |row| row.justify_between())
-                        .when(!show_sentence_navigation, |row| row.justify_end())
+                        .when(!show_sentence_navigation, |row| row.justify_center())
                         .when(compact_player && show_sentence_navigation, |row| row.px(player_gutter).pt_1().gap_2())
-                        .when(compact_player && !show_sentence_navigation, |row| row.px(player_gutter))
+                        .when(compact_player && !show_sentence_navigation, |row| row.px(player_gutter).pt_1())
                         .when(!compact_player, |row| row.px_5().py_1())
                         .text_sm()
                         .when(show_sentence_navigation, |row| row.child(
@@ -7476,6 +7947,8 @@ mod android {
                                 .min_w(px(44.)).min_h(px(44.)).flex().items_center()
                                 .when(compact_player && show_sentence_navigation, |button| button.flex_1().min_w_0().justify_center()
                                     .rounded_md().bg(rgb(palette.sheet)))
+                                .when(compact_player && !show_sentence_navigation, |button| button.px_4().rounded_full()
+                                    .bg(rgb(palette.sheet)).text_color(rgb(palette.accent)))
                                 .role(gpui::Role::Button).aria_disabled(reader_controls_blocked)
                                 .when(!reader_controls_blocked, |button| button.focusable())
                                 .aria_label(if self.follow_reading { "Follow on" }
@@ -7492,6 +7965,7 @@ mod android {
                                     }); }
                                 })
                                 .child(if self.follow_reading { "Follow on" }
+                                    else if self.follow_enabled && compact_player && !show_sentence_navigation { "Back to current sentence" }
                                     else if self.follow_enabled { "Resume follow" }
                                     else { "Follow off" })
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -7557,7 +8031,7 @@ mod android {
                     .children(landscape_navigation.map(|navigation| navigation.flex_shrink_0()))
             });
             let (landscape_overlay, landscape_inline) = if details_in_reading_pane {
-                (landscape_scroll.map(|panel| div().absolute().top(px(68.)).bottom(system_navigation_padding)
+                (landscape_scroll.map(|panel| div().absolute().top(status_bar_height + reader_header_height).bottom(system_navigation_padding)
                     .left_0().right(player_width).flex().flex_col().bg(rgb(palette.bar)).occlude()
                     .child(panel).children(details_playback_recovery).children(details_install_notice)), None)
             } else {
@@ -7566,7 +8040,7 @@ mod android {
             let chapter_player = chapter_player.children(landscape_inline);
             let player = div().flex().flex_col().flex_shrink_0()
                 .when_some(pinned_footer_height, |player, height| player.h(height))
-                .when(short_landscape, |player| player.absolute().right_0().top(px(24.)).bottom_0()
+                .when(short_landscape, |player| player.absolute().right_0().top(status_bar_height).bottom_0()
                     .w(player_width).bg(rgb(palette.bar)))
                 .when(!short_landscape && self.book.is_some() && !tight_ime, |player| {
                     player.relative().px(player_left).bg(gpui::linear_gradient(180.,
@@ -7796,11 +8270,14 @@ mod android {
                         }))))
                 })
                 .when(self.search_open, |root| {
+                    let search_fills_screen = compact_player && !tight_ime;
                     root.child(
                         div()
                             .id("search-panel").absolute().top_0().left_0().w_full()
+                            // Results use the whole phone screen, down to the keyboard.
+                            .when(search_fills_screen, |view| view.h(visible_height))
                             .bg(rgb(palette.background)).occlude()
-                            .px_5().pt_5()
+                            .px_5().pt(status_bar_height - px(4.))
                             .when(compact, |view| view.pb_1())
                             .when(!compact, |view| view.pb_2())
                             .flex()
@@ -7823,15 +8300,6 @@ mod android {
                                             .flex().items_center().justify_center().text_sm().text_color(rgb(palette.muted)).child("Clear")
                                             .on_click(cx.listener(|this, _, window, cx| this.clear_search_query(window, cx)))
                                     ))
-                                    .when(keyboard_visible, |row| row.child(
-                                        div().id("dismiss-search-keyboard").min_w(px(44.)).min_h(px(44.))
-                                            .role(gpui::Role::Button).focusable().aria_label("Dismiss keyboard")
-                                            .flex().items_center().justify_center().text_sm().text_color(rgb(palette.muted))
-                                            .child("Done").on_click(cx.listener(|_, _, window, cx| {
-                                                window.blur(cx);
-                                                gpui_mobile::hide_keyboard();
-                                            }))
-                                    ))
                                     .child(
                                         div().id("close-search").min_w(px(44.)).min_h(px(44.))
                                         .role(gpui::Role::Button).tab_index(0).focus_visible(keyboard_outline).aria_label("Close search")
@@ -7846,49 +8314,45 @@ mod android {
                                         ),
                                     ),
                             )
-                            .when(!tight_ime, |view| {
+                            .child({
                                 let query = self.search_input.read(cx).value().trim().to_string();
                                 let status = if self.search_pending { Some("Searching…".to_string()) }
                                     else if !query.is_empty() && !reader_search::is_searchable(&query) { Some("Type at least 2 characters".to_string()) }
                                     else if self.search_done && self.search_total == 0 { Some("No matches found".to_string()) }
-                                    else if self.search_done && self.search_total > self.search_results.len() {
-                                        Some(format!("Showing {}–{} of {} matches", self.search_offset + 1,
-                                            self.search_offset + self.search_results.len(), self.search_total))
-                                    } else if self.search_done { Some(format!("{} {}", self.search_total,
+                                    else if self.search_done { Some(format!("{} {}", self.search_total,
                                         if self.search_total == 1 { "match" } else { "matches" })) }
                                     else { None };
-                                view.when_some(status, |view, status| view.child(
-                                    div().text_sm().text_color(rgb(palette.muted)).child(status)))
-                            })
-                            .when((self.search_done && self.search_total > 50) || self.search_pager_pending.is_some(), |view| {
-                                let pending = self.search_pager_pending.is_some();
-                                let (page_epoch, total, offset, count) = self.search_pager_pending.unwrap_or(
-                                    (self.search_epoch.current(), self.search_total, self.search_offset, self.search_results.len()));
-                                let previous = offset.checked_sub(50);
-                                let next = offset.checked_add(count).filter(|next| *next < total);
-                                view.child(div().flex().flex_row().justify_between().gap_2()
-                                    .child(div().id(format!("search-previous-page-{page_epoch}"))
-                                        .when(previous.is_some(), |button| button.accessibility_id("focus-preserve:search-previous-page"))
-                                        .min_h(px(44.)).px_2().flex().items_center()
-                                        .role(gpui::Role::Button).aria_label("Previous search results")
-                                        .when(previous.is_some(), |button| button.focusable())
-                                        .when(!pending && previous.is_some(), |button| button.tab_index(0).focus_visible(keyboard_outline))
-                                        .aria_disabled(pending || previous.is_none()).text_color(rgb(if !pending && previous.is_some() { palette.accent } else { palette.muted }))
-                                        .child("‹ Previous")
-                                        .when_some(previous, |button, offset| button.on_click(cx.listener(move |this, _, _, cx| {
-                                            this.change_search_page(offset, page_epoch, cx);
-                                        }))))
-                                    .child(div().id(format!("search-next-page-{page_epoch}"))
-                                        .when(next.is_some(), |button| button.accessibility_id("focus-preserve:search-next-page"))
-                                        .min_h(px(44.)).px_2().flex().items_center()
-                                        .role(gpui::Role::Button).aria_label("Next search results")
-                                        .when(next.is_some(), |button| button.focusable())
-                                        .when(!pending && next.is_some(), |button| button.tab_index(0).focus_visible(keyboard_outline))
-                                        .aria_disabled(pending || next.is_none()).text_color(rgb(if !pending && next.is_some() { palette.accent } else { palette.muted }))
-                                        .child("Next ›")
-                                        .when_some(next, |button, offset| button.on_click(cx.listener(move |this, _, _, cx| {
-                                            this.change_search_page(offset, page_epoch, cx);
-                                        })))))
+                                let pager = ((self.search_done && self.search_total > 50) || self.search_pager_pending.is_some()).then(|| {
+                                    let pending = self.search_pager_pending.is_some();
+                                    let (page_epoch, total, offset, count) = self.search_pager_pending.unwrap_or(
+                                        (self.search_epoch.current(), self.search_total, self.search_offset, self.search_results.len()));
+                                    let previous = offset.checked_sub(50);
+                                    let next = offset.checked_add(count).filter(|next| *next < total);
+                                    let step = |id: String, label: &'static str, symbol: &'static str, focus: &'static str, target: Option<usize>| {
+                                        div().id(id)
+                                            .when(target.is_some(), |button| button.accessibility_id(focus))
+                                            .min_w(px(44.)).min_h(px(44.)).flex().items_center().justify_center().text_2xl()
+                                            .role(gpui::Role::Button).aria_label(label)
+                                            .when(target.is_some(), |button| button.focusable())
+                                            .when(!pending && target.is_some(), |button| button.tab_index(0).focus_visible(keyboard_outline))
+                                            .aria_disabled(pending || target.is_none())
+                                            .text_color(rgb(if !pending && target.is_some() { palette.accent } else { palette.border }))
+                                            .child(symbol)
+                                            .when_some(target, |button, offset| button.on_click(cx.listener(move |this, _, _, cx| {
+                                                this.change_search_page(offset, page_epoch, cx);
+                                            })))
+                                    };
+                                    div().flex().flex_shrink_0().items_center()
+                                        .child(step(format!("search-previous-page-{page_epoch}"), "Previous search results", "‹",
+                                            "focus-preserve:search-previous-page", previous))
+                                        .child(div().text_sm().text_color(rgb(palette.muted)).child(format!("{}–{}", offset + 1, offset + count)))
+                                        .child(step(format!("search-next-page-{page_epoch}"), "Next search results", "›",
+                                            "focus-preserve:search-next-page", next))
+                                });
+                                div().flex().flex_shrink_0().items_center().justify_between().gap_2()
+                                    .when_some(status.filter(|_| !tight_ime), |row, status| row.child(
+                                        div().text_sm().text_color(rgb(palette.muted)).child(status)))
+                                    .children(pager)
                             })
                             .when(!self.search_results.is_empty(), |view| {
                                 let result_epoch = self.search_epoch.current();
@@ -7906,7 +8370,17 @@ mod android {
                                         .id(("search-results-scroll", self.search_offset))
                                         // Keep a scrollable result visible even when a landscape
                                         // keyboard leaves very little space above the IME.
-                                        .max_h(visible_height * if tight_ime { 0.30 } else { 0.60 })
+                                        .when(search_fills_screen, |results| results.flex_1().min_h_0()
+                                            .when(!keyboard_visible, |results| results.pb(system_navigation_padding)))
+                                        .when(!search_fills_screen, |results| results.max_h(visible_height * if tight_ime { 0.30 } else { 0.60 }))
+                                        // Browsing results needs the space more than the keyboard does.
+                                        .on_scroll_wheel({
+                                            let input = self.search_input.read(cx).focus_handle(cx);
+                                            move |_, window, cx| if input.is_focused(window) {
+                                                window.blur(cx);
+                                                gpui_mobile::hide_keyboard();
+                                            }
+                                        })
                                         .overflow_y_scroll()
                                         .track_scroll(&self.search_scroll)
                                         .role(gpui::Role::ScrollView).aria_label("Search results")
@@ -7928,36 +8402,55 @@ mod android {
                                                         .book
                                                         .as_ref()
                                                         .and_then(|book| book.chapters.get(result.chapter_index));
-                                                    let title = chapter.map(|chapter| chapter.title.clone()).unwrap_or_default();
+                                                    let title = self.book.as_ref().map(|book| book.place_name(result.chapter_index, result.sentence_index)).unwrap_or_default();
                                                     let sentence = chapter.and_then(|chapter| chapter.sentences.get(result.sentence_index))
                                                         .map(|sentence| sentence.text.clone()).unwrap_or_default();
-                                                    let (label, match_range) = crate::search_context::excerpt(&sentence, &result.bytes, 30)
+                                                    let (label, match_range) = crate::search_context::excerpt(&sentence, &result.bytes, 30, 46)
                                                         .map(|(text, range)| (text, Some(range)))
                                                         .unwrap_or((sentence, None));
+                                                    let match_background = match_range.clone().map(|range|
+                                                        (range, gpui::Hsla::from(rgb(self.reading_theme.search_match_background()))));
                                                     let match_style = match_range.map(|range| (range, HighlightStyle {
-                                                            background_color: Some(rgb(self.reading_theme.search_match_background()).into()),
                                                             color: Some(rgb(palette.text).into()),
                                                             ..Default::default()
                                                         }));
+                                                    let percent = self.speech_index.as_ref()
+                                                        .and_then(|index| index.book_position(result.chapter_index, result.sentence_index))
+                                                        .and_then(|(before, total)| crate::reading_progress::position_percent(before, total));
                                                     let accessible_label = if result.page_number > 0 {
-                                                        format!("{title}, chapter {}, page {}. {label}", result.chapter_index + 1, result.page_number)
+                                                        format!("{title}, chapter {}, page {}{}. {label}", result.chapter_index + 1, result.page_number,
+                                                            percent.map(|percent| format!(", {percent}% through the book")).unwrap_or_default())
                                                     } else { format!("{title}. {label}") };
+                                                    // Name each chapter once, above its first match on this page.
+                                                    let starts_chapter = index.checked_sub(1).and_then(|previous| self.search_results.get(previous))
+                                                        .is_none_or(|previous| previous.chapter_index != result.chapter_index
+                                                            || self.book.as_ref().is_some_and(|book|
+                                                                book.navigation.current(previous.chapter_index, previous.sentence_index)
+                                                                    != book.navigation.current(result.chapter_index, result.sentence_index)));
                                                     let accessible_result = result.clone();
                                                     let accessible_reader = cx.entity().downgrade();
                                                     div()
                                                         .id(format!("search-result-{result_epoch}-{index}"))
                                                         .when(index == 0, |row| row.when_some(focus_fallback, |row, id| row.accessibility_id(id)))
-                                                        .min_h(px(44.)).py_2().flex().flex_col().gap_1()
+                                                        .min_h(px(44.)).py_2().flex().flex_col().flex_shrink_0().gap_1()
+                                                        .when(starts_chapter && index > 0, |row| row.mt_1().pt_3().border_t_1().border_color(rgb(palette.border)))
                                                         .role(gpui::Role::Button).track_focus(&self.search_result_focus[index])
                                                         .focus_visible(keyboard_outline).aria_label(accessible_label)
                                                         .on_a11y_action(gpui::AccessibleAction::Click, move |_, window, cx| {
                                                             let _ = accessible_reader.update(cx, |this, cx| this.open_result(accessible_result.clone(), result_epoch, window, cx));
                                                         })
-                                                        .child(div().text_sm().text_color(rgb(palette.accent)).child(title.to_uppercase()))
-                                                        .when(result.page_number > 0, |row| row.child(div().text_sm().text_color(rgb(palette.muted)).child(format!(
-                                                            "Chapter {}, Page {}", result.chapter_index + 1, result.page_number))))
-                                                        .child(div().text_sm().text_color(rgb(palette.muted)).child(
-                                                            StyledText::new(label).with_highlights(match_style.into_iter())))
+                                                        .when(starts_chapter, |row| row.child(div().min_w_0().truncate().text_sm()
+                                                            .font_weight(FontWeight::SEMIBOLD).text_color(rgb(palette.accent)).child(title)))
+                                                        .child(div().flex().items_start().gap_4()
+                                                            .child(div().flex_1().min_w_0().text_sm().text_color(rgb(palette.muted)).child(
+                                                                StyledText::new(label).with_highlights(match_style.into_iter())
+                                                                    .with_rounded_backgrounds(match_background)))
+                                                            .child(div().flex_shrink_0().min_w(gpui::rems(4.5)).flex().justify_end().gap(px(6.))
+                                                                .whitespace_nowrap().text_sm()
+                                                                .when(result.page_number > 0, |place| place.child(div().text_color(rgb(palette.text))
+                                                                    .child(format!("p. {}", result.page_number))))
+                                                                .when_some(percent, |place, percent| place.child(div().text_color(rgb(palette.muted))
+                                                                    .child(format!("{percent}%"))))))
                                                         .on_click(cx.listener(move |this, event, window, cx| {
                                                             this.open_result(result.clone(), result_epoch, window, cx);
                                                             if !this.search_open && matches!(event, gpui::ClickEvent::Keyboard(_)) {
@@ -7973,7 +8466,8 @@ mod android {
                 .when(!tight_ime && !self.search_open && self.compact_tools_open, |root| {
                     let section = self.settings_section;
                     let settings_width = viewport.width.min(px(560.));
-                    let has_book_options = self.book.is_some() || self.imported_appearance.is_some()
+                    let contents = section == SettingsSection::Contents;
+                    let has_book_options = self.imported_appearance.is_some()
                         || self.imported_follow.is_some() || self.imported_playback.is_some()
                         || (cfg!(feature = "experimental-sky") && self.imported_voice.is_some());
                     let section_heading = |label: &'static str| div().px_5().pt_3().pb_1().text_sm()
@@ -8008,22 +8502,23 @@ mod android {
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_settings(cx))))
                         .child(div().id("secondary-controls").absolute().bottom_0()
                             .left((viewport.width - settings_width) * 0.5).w(settings_width)
-                            .h((visible_height - px(24.)).max(px(0.))).flex().flex_col()
+                            .h((visible_height - status_bar_height).max(px(0.))).flex().flex_col()
                             .rounded_t_lg().occlude().pb(system_navigation_padding).bg(rgb(palette.sheet))
-                            .role(gpui::Role::Dialog).aria_label("Reader settings")
+                            .role(gpui::Role::Dialog).aria_label(if contents { "Contents" } else { "Reader settings" })
                             .child(div().flex().flex_shrink_0().min_h(px(52.)).items_center().justify_between()
                                 .pl_5().pr_3()
-                                .child(div().text_size(px(23.)).font_weight(FontWeight::SEMIBOLD).child("Settings"))
+                                .child(div().text_size(px(23.)).font_weight(FontWeight::SEMIBOLD).child(if contents { "Contents" } else { "Settings" }))
                                 .child(div().id("close-settings").min_w(px(44.)).min_h(px(44.)).rounded_full()
                                     .flex().items_center().justify_center()
-                                    .role(gpui::Role::Button).focusable().aria_label("Close settings")
+                                    .role(gpui::Role::Button).focusable().aria_label(if contents { "Close contents" } else { "Close settings" })
                                     .when(settings_keyboard, |button| button.track_focus(&self.settings_close_focus).focus_visible(settings_outline))
                                     .child(reader_header_icon(ReaderHeaderIcon::Close, palette.text))
                                     .on_click(cx.listener(|this, event, window, cx| this.click_settings_toggle(event, window, cx)))))
-                            .child(tabs)
+                            .when(!contents, |panel| panel.child(tabs))
+                            .when(contents, |panel| panel.child(div().flex_shrink_0().border_b_1().border_color(rgb(palette.border))))
                             .child(div().id("settings-content").flex_1().min_h_0().overflow_y_scroll().pb_4()
                             .track_scroll(&self.settings_scroll)
-                            .role(gpui::Role::ScrollView).aria_label("Settings options")
+                            .role(gpui::Role::ScrollView).aria_label(if contents { "Chapters" } else { "Settings options" })
                             .on_a11y_action(gpui::AccessibleAction::ScrollDown, {
                                 let reader = cx.entity().downgrade();
                                 move |_, _, cx| { let _ = reader.update(cx, |this, cx| this.scroll_settings_accessibly(true, cx)); }
@@ -8145,6 +8640,45 @@ mod android {
                                                 }
                                             }); }
                                         }))
+                                    .when_some(self.app_update.clone(), |panel, update| {
+                                        let status = if update.local_build() { "Local build. Releases do not replace it.".to_string() } else { update.status() };
+                                        let generation = self.sleep_display_generation;
+                                        panel.child(section_heading("App updates"))
+                                            .child(div().px_5().min_h(px(48.)).text_sm().flex().items_center().justify_between().gap_3()
+                                                .child(div().id("app-version").flex_1().min_w_0().role(gpui::Role::Label)
+                                                    .aria_label(format!("Narrator {}. {status}", update.version))
+                                                    .child(format!("Narrator {}", update.version))
+                                                    .child(div().text_xs().text_color(rgb(palette.muted)).child(status)))
+                                                .when_some(update.action().filter(|_| !update.local_build()), |row, action| {
+                                                    let reader = cx.weak_entity();
+                                                    row.child(div().id("app-update-action").flex_shrink_0().min_h(px(44.)).px_3().flex().items_center()
+                                                        .rounded_md().bg(rgb(palette.background)).role(gpui::Role::Button).focusable()
+                                                        .aria_label(action.clone()).child(action)
+                                                        .when(settings_keyboard, settings_control)
+                                                        .on_click(cx.listener(|this, _, _, cx| this.act_on_app_update(cx)))
+                                                        .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
+                                                            let _ = reader.update(cx, |this, cx| {
+                                                                if this.compact_tools_open && this.sleep_display_generation == generation { this.act_on_app_update(cx); }
+                                                            });
+                                                        }))
+                                                }))
+                                            .when(!update.local_build(), |panel| {
+                                                let reader = cx.weak_entity();
+                                                panel.child(div().id("automatic-app-updates").px_5().min_h(px(48.)).text_sm()
+                                                    .role(gpui::Role::Switch).focusable().aria_label("Update automatically")
+                                                    .when(settings_keyboard, settings_control)
+                                                    .aria_toggled(if update.automatic { gpui::accesskit::Toggled::True } else { gpui::accesskit::Toggled::False })
+                                                    .flex().flex_row().items_center().justify_between().gap_3()
+                                                    .child(div().flex_1().min_w_0().child("Update automatically"))
+                                                    .child(settings_switch(update.automatic, palette))
+                                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_automatic_app_updates(cx)))
+                                                    .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
+                                                        let _ = reader.update(cx, |this, cx| {
+                                                            if this.compact_tools_open && this.sleep_display_generation == generation { this.toggle_automatic_app_updates(cx); }
+                                                        });
+                                                    }))
+                                            })
+                                    })
                                 )
                                 .when(section == SettingsSection::Playback, |panel| panel
                                     .child(div().id("playback-speed").px_5().pt_3().pb_2().text_sm()
@@ -8486,18 +9020,11 @@ mod android {
                                         let paradee = self.voice.paradee_speaker().map_or(audio::Voice::Paradee, audio::Voice::with_paradee_speaker);
                                         let kale = if let audio::Voice::Kale(_) = self.voice { self.voice }
                                             else { audio::Voice::Kale(reader_tts::kale::DEFAULT_SPEAKER) };
-                                        let chotu = if let audio::Voice::Chotu(_) = self.voice { self.voice }
-                                            else { audio::Voice::Chotu(reader_tts::chotu::DEFAULT_SPEAKER) };
-                                        let speakers: Vec<_> = if matches!(self.voice, audio::Voice::Chotu(_)) {
-                                            reader_tts::chotu::SPEAKERS.iter().copied().map(|speaker| {
-                                                let label = match speaker.id {
-                                                    "af_heart" => "Heart · US female", "af_bella" => "Bella · US female",
-                                                    "af_nicole" => "Nicole · US female", "am_fenrir" => "Fenrir · US male",
-                                                    "am_michael" => "Michael · US male", "am_adam" => "Adam · US male",
-                                                    _ => speaker.name,
-                                                };
-                                                (audio::Voice::Chotu(speaker), label)
-                                            }).collect()
+                                        let mesm = if let audio::Voice::Mesm(_) = self.voice { self.voice }
+                                            else { audio::Voice::Mesm(reader_tts::mesm::DEFAULT_SPEAKER) };
+                                        let speakers: Vec<_> = if matches!(self.voice, audio::Voice::Mesm(_) | audio::Voice::Auto) {
+                                            reader_tts::mesm::SPEAKERS.iter().copied().map(|speaker|
+                                                (audio::Voice::Mesm(speaker), speaker.label)).collect()
                                         } else if self.voice.paradee_speaker().is_some() {
                                             reader_tts::paradee::SPEAKERS.iter().copied().map(|speaker| {
                                                 let label = match speaker.id {
@@ -8521,29 +9048,26 @@ mod android {
                                         } else { Vec::new() };
                                         div().id("voice").px_5().py_2().text_sm().flex().flex_col().gap_2()
                                             .child(div().flex().gap_2()
-                                                .child(voice_button((chotu, "Chotu v0.3"))))
+                                                .child(voice_button((mesm, "Mesm · 10 voices"))))
                                             .child(div().flex().gap_2()
                                                 .child(voice_button((paradee, "Paradee 8M v1.3")))
                                                 .child(voice_button((kale, "Kale Nano"))))
                                             .children(other_voices.chunks(if settings_width < px(420.) || font_scale > 1.25 { 2 } else { 4 })
                                                 .map(|row| div().flex().gap_2().children(row.iter().copied().map(&voice_button))))
                                             .when(self.voice == audio::Voice::Auto, |choices| choices.child(
-                                                div().text_color(rgb(palette.muted)).child("Auto uses Chotu Heart when available.")))
+                                                div().text_color(rgb(palette.muted)).child("Auto uses Mesm Heart when available.")))
                                             .when(!speakers.is_empty(), |choices| choices.child(
                                                 div().id("narration-speakers").flex().flex_col().gap_2()
                                                     .role(gpui::Role::Group).aria_label("Narration speakers")
                                                     .child(div().pt_2().text_color(rgb(palette.muted)).child("Choose a speaker"))
                                                     .children(speakers.chunks(if settings_width < px(510.) || font_scale > 1.25 { 2 } else { 3 })
-                                                        .map(|row| div().flex().gap_2().children(row.iter().copied().map(&voice_button))))
-                                                    .when(!self.voice.english_word_timing(), |choices| choices.child(
-                                                        div().text_color(rgb(palette.muted)).child("This language uses sentence highlighting.")))))
+                                                        .map(|row| div().flex().gap_2().children(row.iter().copied().map(&voice_button))))))
                                     })
                                     .child(div().id("generation-speed").px_5().py_2().text_sm()
                                         .child(group_label("Speech generation speed").pb_1())
                                         .child(div().pb_2().text_color(rgb(palette.muted)).child(match self.voice {
                                             audio::Voice::Paradee | audio::Voice::ParadeeSpeaker(_) => "Paradee prepares new speech at this speed.",
                                             audio::Voice::Kale(_) => "Kale prepares new speech at this speed.",
-                                            audio::Voice::Chotu(_) => "Chotu generates speech at a fixed speed; playback speed still applies.",
                                             audio::Voice::Phonon => "Phonon generates speech at a fixed speed.",
                                             _ => "Applies to newly prepared speech.",
                                         }))
@@ -8569,13 +9093,16 @@ mod android {
                                                 }))))))
                                     .child(div().px_5().pt_2().pb_1().text_sm()
                                         .child(timeline_stat("word-timing-installed", match self.word_timing_installed {
+                                            _ if self.voice.model_word_timing() || self.voice == audio::Voice::Auto => "This voice has built-in word timing",
                                             Some(true) => "Word-timing model installed",
                                             Some(false) => "Word-timing model missing",
                                             None => "Checking word-timing model…",
                                         }, palette.muted))
-                                        .child(div().flex().pt_1().child(settings_model_button(3, (
+                                        // Playback still offers the model if Auto has to fall back to a voice that needs it.
+                                        .when(!self.voice.model_word_timing() && self.voice != audio::Voice::Auto, |timing| timing.child(
+                                            div().flex().pt_1().child(settings_model_button(3, (
                                             if self.word_timing_installed == Some(true) { "Reinstall word timing" } else { "Download word timing" },
-                                            false, false, true)))))
+                                            false, false, true))))))
                                     .child({
                                         let options = [("Download Phonon", false, false, false), ("Install Leokani", true, false, false),
                                             ("Install Sky", false, true, false)];
@@ -8586,62 +9113,65 @@ mod android {
                                                 .map(|(index, option)| settings_model_button(index, option))))
                                     })
                                 )
-                                .when(section == SettingsSection::Book, |panel| panel
-                                    .when_some(self.book.as_ref(), |panel, book| {
-                                        let page = crate::chapter_paging::page(book.chapters.len(), self.settings_chapter_page);
-                                        let previous = page.index.checked_sub(1);
-                                        let next = (page.index + 1 < page.count).then_some(page.index + 1);
-                                        let rows = book.chapters.iter().enumerate().skip(page.chapters.start)
-                                            .take(page.chapters.len()).map(|(index, chapter)| {
-                                            let book = book.clone();
-                                            let accessible_book = book.clone();
-                                            let reader = cx.weak_entity();
-                                            let expected_page = page.index;
-                                            let current = index == self.chapter;
-                                            let title = if chapter.title.trim().is_empty() {
-                                                format!("Chapter {}", index + 1)
-                                            } else { chapter.title.clone() };
-                                            let active_background = match self.reading_theme {
-                                                crate::reader_theme::Theme::Dark => 0x22152e,
-                                                crate::reader_theme::Theme::Sepia => 0xfff3c4,
-                                                crate::reader_theme::Theme::Light => 0xe8f4fd,
-                                            };
-                                            div().id(("settings-chapter", index)).min_h(px(48.)).px_3().rounded_md()
-                                                .role(gpui::Role::Button).focusable()
-                                                .when(settings_keyboard, settings_control)
-                                                .aria_label(format!("Chapter {}: {}{}", index + 1, title, if current { ", current" } else { "" }))
-                                                .flex().flex_row().items_center().gap_3().text_sm()
-                                                .text_color(rgb(if current { palette.text } else { palette.muted }))
-                                                .when(current, |row| row.bg(rgb(active_background)))
-                                                .child(div().w(px(28.)).flex_shrink_0()
-                                                    .text_color(rgb(if current { palette.accent } else { palette.muted }))
-                                                    .child((index + 1).to_string()))
-                                                .child(div().flex_1().min_w_0().truncate().child(title))
-                                                .when(current, |row| row.child(div().w(px(8.)).h(px(8.)).rounded_full().bg(rgb(palette.accent))))
-                                                .on_click(cx.listener(move |this, event, window, cx| {
-                                                    this.select_settings_chapter(&book, index, expected_page, cx);
-                                                    if !this.compact_tools_open && matches!(event, gpui::ClickEvent::Keyboard(_)) {
-                                                        window.focus(&this.settings_button_focus, cx);
-                                                    }
-                                                }))
-                                                .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
-                                                    let _ = reader.update(cx, |this, cx|
-                                                        this.select_settings_chapter(&accessible_book, index, expected_page, cx));
-                                                })
-                                        }).collect::<Vec<_>>();
-                                        panel.child(div().id("settings-chapters").px_5().py_3().text_sm()
-                                            .child(group_label("Chapters"))
-                                            .when(page.count > 1, |section| {
-                                                let previous_book = book.clone();
-                                                let next_book = book.clone();
-                                                let previous_a11y_book = book.clone();
-                                                let next_a11y_book = book.clone();
-                                                let previous_reader = cx.weak_entity();
-                                                let next_reader = cx.weak_entity();
-                                                let current = page.index;
-                                                section.child(div().pb_2().text_color(rgb(palette.muted)).child(format!(
-                                                    "Chapters {}–{} of {}", page.chapters.start + 1, page.chapters.end, book.chapters.len())))
-                                                    .child(div().flex().gap_2().pb_2()
+                                .when_some(self.book.as_ref().filter(|_| contents), |panel, book| {
+                                    let entries = &book.navigation.contents;
+                                    let page = crate::chapter_paging::page(entries.len(), self.settings_chapter_page);
+                                    let reading = book.navigation.current(self.chapter, self.sentence_index);
+                                    // Share the book's estimated narration time out by length of text.
+                                    let bytes = book.chapters.iter().map(|chapter| chapter.plain_text.len() as u64).sum::<u64>().max(1);
+                                    let sentences = book.chapters.iter().map(|chapter| chapter.sentences.len() as u64).sum::<u64>();
+                                    // The same pace as the time left shown in the player.
+                                    let ahead = self.sentence_index..book.chapters[self.chapter].sentences.len();
+                                    let pace = self.speech_index.as_ref().and_then(|index| index.counts(self.chapter, self.sentence_index)).and_then(|counts| {
+                                        let known = self.book_durations(self.chapter, self.chapter_durations(self.chapter, ahead.clone()));
+                                        self.remaining_pace(self.chapter, ahead, counts.book_remaining, known, true)
+                                    });
+                                    let seconds = pace.map(|ms| ms.saturating_mul(sentences) / 10 / u64::from(self.playback_speed).max(1));
+                                    let rows = entries.iter().enumerate().skip(page.chapters.start).take(page.chapters.len()).map(|(index, entry)| {
+                                        let accessible_book = book.clone();
+                                        let book = book.clone();
+                                        let reader = cx.weak_entity();
+                                        let expected_page = page.index;
+                                        let current = reading == Some(index);
+                                        let read = reading.is_some_and(|reading| index < reading);
+                                        let time = seconds.map(|seconds| crate::pace_estimate::format_duration(
+                                            (seconds.saturating_mul(entry.bytes as u64) / bytes).max(1)));
+                                        let label = format!("{}{}{}", entry.label, time.as_ref().map_or(String::new(), |time| format!(", about {time}")),
+                                            if current { ", current" } else { "" });
+                                        div().id(("contents-entry", index)).min_h(px(52.)).py_2().pr_5()
+                                            .pl(px(17. + 16. * entry.depth.min(4) as f32)).border_l(px(3.))
+                                            .border_color(if current { gpui::Hsla::from(rgb(palette.accent)) } else { gpui::transparent_black() })
+                                            .role(gpui::Role::Button).focusable().when(settings_keyboard, settings_control).aria_label(label)
+                                            .flex().items_center().gap_4()
+                                            .text_color(rgb(if read { palette.muted } else { palette.text }))
+                                            .when(current, |row| row.bg(rgb(palette.background)).font_weight(FontWeight::SEMIBOLD))
+                                            .child(div().flex_1().min_w_0().text_size(px(if entry.depth == 0 { 16. } else { 15. })).child(entry.label.clone()))
+                                            .when_some(time, |row, time| row.child(div().flex_shrink_0().text_sm().font_weight(FontWeight::NORMAL)
+                                                .text_color(rgb(palette.muted)).child(format!("~{time}"))))
+                                            .on_click(cx.listener(move |this, event, window, cx| {
+                                                this.select_settings_chapter(&book, index, expected_page, cx);
+                                                if !this.compact_tools_open && matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                                                    window.focus(&this.settings_button_focus, cx);
+                                                }
+                                            }))
+                                            .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
+                                                let _ = reader.update(cx, |this, cx|
+                                                    this.select_settings_chapter(&accessible_book, index, expected_page, cx));
+                                            })
+                                    }).collect::<Vec<_>>();
+                                    let previous = page.index.checked_sub(1);
+                                    let next = (page.index + 1 < page.count).then_some(page.index + 1);
+                                    // Rows come first so that their position matches the scroll target.
+                                    panel.children(rows).when(page.count > 1, |section| {
+                                        let previous_book = book.clone();
+                                        let next_book = book.clone();
+                                        let previous_a11y_book = book.clone();
+                                        let next_a11y_book = book.clone();
+                                        let previous_reader = cx.weak_entity();
+                                        let next_reader = cx.weak_entity();
+                                        let current = page.index;
+                                        section
+                                                    .child(div().flex().justify_between().px_3().pt_2()
                                                         .child(div().id("settings-chapters-previous").min_h(px(44.)).px_3().flex().items_center().rounded_md()
                                                             .role(gpui::Role::Button).aria_label("Previous chapter page").aria_disabled(previous.is_none())
                                                             .when(previous.is_some(), |button| button.focusable())
@@ -8668,9 +9198,9 @@ mod android {
                                                                 if let Some(target) = next { let _ = next_reader.update(cx, |this, cx|
                                                                     this.change_settings_chapter_page(&next_a11y_book, current, target, cx)); }
                                                             })))
-                                            })
-                                            .child(div().id("settings-chapter-list").children(rows)))
                                     })
+                                })
+                                .when(section == SettingsSection::Book, |panel| panel
                                     .when_some(self.imported_appearance, |panel, appearance| {
                                         let theme = appearance.theme.map(|theme| theme.name()).unwrap_or("keep current theme");
                                         let size = appearance.text_size.map(|size| format!("text {size}"))

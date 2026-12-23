@@ -29,17 +29,22 @@ public class GpuiInputActivity extends NativeActivity {
     // Activity callbacks run on Android's main thread. A count handles a new
     // activity starting before a previous instance finishes stopping.
     private static int startedActivities;
+    private static volatile boolean visible;
     private boolean reportedStarted;
     private boolean timelineInputUnbuffered;
     private static native void nativePreloadForeground(boolean visible);
+
+    static boolean isVisible() { return visible; }
 
     @Override protected void onStart() {
         super.onStart();
         if (!reportedStarted) {
             reportedStarted = true;
             if (startedActivities++ == 0) {
+                visible = true;
                 nativePreloadForeground(true);
                 NarratorPlaybackService.readerVisibilityChanged(this, true);
+                AppUpdate.appShown(this);
             }
         }
     }
@@ -49,8 +54,10 @@ public class GpuiInputActivity extends NativeActivity {
         if (reportedStarted) {
             reportedStarted = false;
             if (--startedActivities == 0) {
+                visible = false;
                 nativePreloadForeground(false);
                 NarratorPlaybackService.readerVisibilityChanged(this, false);
+                AppUpdate.appHidden(this);
             }
         }
         super.onStop();
@@ -63,6 +70,11 @@ public class GpuiInputActivity extends NativeActivity {
 
     public void gpuiSetTimelineInputUnbuffered(boolean active) {
         runOnUiThread(() -> applyTimelineInput(active && reportedStarted && hasWindowFocus()));
+    }
+
+    /** Default Back action, once the reader has nothing left to close. Speech keeps playing. */
+    public void gpuiLeaveReader() {
+        runOnUiThread(() -> moveTaskToBack(true));
     }
 
     private void applyTimelineInput(boolean active) {

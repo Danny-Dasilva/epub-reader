@@ -15,8 +15,8 @@ const EPUB: &[u8] = include_bytes!("../../../../e2e/fixtures/sample-image.epub")
 fn reading_snapshot(book: &Book, query: &str) -> Value {
     let rows: Vec<_> = book.chapters.iter().map(|chapter| {
         reading_layout::rows(chapter).iter().map(|row| match row {
-            reading_layout::Row::Text { text, global_start, formatting, kind, level } => json!({
-                "text": text, "global_start": global_start, "kind": kind, "level": level,
+            reading_layout::Row::Text { text, global_start, formatting, kind, level, indent } => json!({
+                "text": text, "indent": indent, "global_start": global_start, "kind": kind, "level": level,
                 "formatting": formatting.iter().map(|span| json!({"start": span.range.start, "end": span.range.end, "kind": span.kind})).collect::<Vec<_>>(),
             }),
             reading_layout::Row::Image(image) => json!({ "image": image.src, "alt": image.alt, "at": image.sentence_index }),

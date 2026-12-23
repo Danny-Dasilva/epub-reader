@@ -1,6 +1,9 @@
 //! EPUB import and structured reading model. Offsets are UTF-8 byte offsets.
 //! Images are retained separately from spoken text.
 mod archive;
+pub mod navigation;
+pub mod notes;
+mod unspoken;
 pub mod speech_cursor;
 mod web_import;
 mod xml;
@@ -21,8 +24,18 @@ pub struct Book {
     pub cover: Option<String>,
     pub chapters: Vec<Chapter>,
     pub toc: Vec<TocItem>,
+    /// Contents, links and display names for the reader. Older serialized books omit it.
+    #[serde(default)]
+    pub navigation: navigation::Navigation,
 }
 impl Book {
+    /// The name to show for a reading position, preferring the publisher's contents.
+    pub fn place_name(&self, chapter: usize, sentence: usize) -> String {
+        self.navigation.name_at(chapter, sentence).map(str::trim)
+            .or_else(|| self.chapters.get(chapter).map(|chapter| chapter.title.trim()))
+            .filter(|name| !name.is_empty()).map(str::to_owned)
+            .unwrap_or_else(|| format!("Chapter {}", chapter + 1))
+    }
     /// Preferred starting chapter for a new book; supplementary spine items
     /// remain available for direct navigation and saved-position restoration.
     pub fn first_linear_chapter(&self) -> usize {
@@ -45,6 +58,29 @@ pub struct Chapter {
     pub linear: bool,
 }
 fn default_linear() -> bool { true }
+impl Chapter {
+    /// Columns of space before a line of preformatted text, such as a program
+    /// listing. Sentences leave it out, and only the chapter's text keeps it.
+    pub fn indent(&self, sentence: &Sentence) -> usize {
+        let Some((_, space)) = self.line_start(sentence) else { return 0; };
+        space.bytes().fold(0, |column, byte| if byte == b'\t' { (column / 4 + 1) * 4 } else { column + 1 })
+    }
+
+    /// Whether a block is the next line of the same preformatted text, with no
+    /// blank line between them. Other blocks always have one.
+    pub fn continues_lines(&self, sentence: &Sentence) -> bool {
+        self.line_start(sentence).is_some_and(|(before, _)| before.ends_with('\n') && !before.trim_end_matches([' ', '\t', '\n']).is_empty()
+            && !before[..before.len() - 1].trim_end_matches([' ', '\t']).ends_with('\n'))
+    }
+
+    /// The text before a block's own line, and the space that line begins with.
+    fn line_start(&self, sentence: &Sentence) -> Option<(&str, &str)> {
+        let at = sentence.start_index.checked_sub(title_prefix(&self.title).len()).filter(|_| sentence.is_block_start)?;
+        let (before, rest) = self.plain_text.split_at_checked(at)?;
+        let line = before.trim_end_matches([' ', '\t']).len();
+        (rest.starts_with(&sentence.text) && (line == 0 || before[..line].ends_with('\n'))).then(|| before.split_at(line))
+    }
+}
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sentence {
@@ -58,6 +94,9 @@ pub struct Sentence {
     pub block_level: Option<u8>,
     pub is_block_start: bool,
     pub is_block_end: bool,
+    /// What narration reads when it is not all of the text. See `notes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spoken: Option<String>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -339,6 +378,9 @@ fn parse_archive(zip: Archive<'_>, cancelled: &dyn Fn() -> bool) -> Result<Book,
     let cover = package_cover(&zip, &opf, &package_path, &manifest, None);
     if cancelled() { return Err("EPUB parse cancelled".into()); }
     let mut chapters = Vec::new();
+    let mut marks = Vec::new();
+    let mut found = Vec::new();
+    let mut stylesheets = HashMap::new();
     for i in 1..opf.nodes.len() {
         if opf.local(i) != "itemref" {
             continue;
@@ -356,11 +398,14 @@ fn parse_archive(zip: Archive<'_>, cancelled: &dyn Fn() -> bool) -> Result<Book,
         let html = Document::parse(&content)
             .or_else(|_| Document::parse_html(&content))
             .map_err(|e| format!("{path}: {e}"))?;
-        if let Some(mut chapter) =
-            extract_chapter(&zip, &html, &path, id, &item.href, content, chapters.len())
+        let styles = chapter_styles(&zip, &html, &path, &mut stylesheets);
+        if let Some((mut chapter, chapter_marks, chapter_notes)) =
+            extract_chapter_marks(&zip, &html, &path, id, &item.href, content, chapters.len(), styles)
         {
             chapter.linear = !attr(&opf, i, "linear").is_some_and(|value| value.eq_ignore_ascii_case("no"));
-            chapters.push(chapter)
+            chapters.push(chapter);
+            marks.push(chapter_marks);
+            found.push(chapter_notes)
         }
         if cancelled() { return Err("EPUB parse cancelled".into()); }
     }
@@ -377,17 +422,20 @@ fn parse_archive(zip: Archive<'_>, cancelled: &dyn Fn() -> bool) -> Result<Book,
                 .find(|item| item.media_type == "application/x-dtbncx+xml")
         });
     let load_navigation = |item: &Item| {
-        normalize_path(dir(&package_path), &item.href)
-            .ok()
-            .and_then(|p| zip.text(&p).ok())
-            .and_then(|s| Document::parse(&s).ok())
+        let path = normalize_path(dir(&package_path), &item.href).ok()?;
+        let document = Document::parse(&zip.text(&path).ok()?).ok()?;
+        Some((document, path))
     };
-    let toc = nav_item
+    let (toc, toc_path) = nav_item
         .and_then(load_navigation)
-        .map(|d| parse_nav(&d))
-        .filter(|items| !items.is_empty())
-        .or_else(|| ncx_item.and_then(load_navigation).map(|d| parse_ncx(&d)))
+        .map(|(d, path)| (parse_nav(&d), path))
+        .filter(|(items, _)| !items.is_empty())
+        .or_else(|| ncx_item.and_then(load_navigation).map(|(d, path)| (parse_ncx(&d), path)))
         .unwrap_or_default();
+    let mut navigation = navigation::Navigation::new(&chapters, &marks, &toc, &toc_path);
+    let places = navigation::Places::new(&marks);
+    navigation.notes = notes::settle(&mut chapters, &found, &navigation.links,
+        &|chapter, href| places.resolve(&marks[chapter].path, href));
     if cancelled() { return Err("EPUB parse cancelled".into()); }
     Ok(Book {
         id: book_id(&title, &author),
@@ -396,6 +444,7 @@ fn parse_archive(zip: Archive<'_>, cancelled: &dyn Fn() -> bool) -> Result<Book,
         cover,
         chapters,
         toc,
+        navigation,
     })
 }
 #[derive(Default)]
@@ -404,6 +453,23 @@ struct Builder {
     formats: Vec<(usize, usize, String)>,
     blocks: Vec<(usize, usize, String, Option<u8>)>,
     images: Vec<(usize, String, String)>,
+    /// Element IDs, with the element that shows what each one names.
+    anchors: Vec<(usize, String, Option<usize>)>,
+    links: Vec<(usize, usize, String)>,
+    /// Text range of each block element.
+    extents: HashMap<usize, (usize, usize)>,
+    /// Elements being read, each with the index of the child being read.
+    path: Vec<(usize, usize)>,
+    block_start: usize,
+    marks: Vec<notes::Mark>,
+    /// Text that is shown and not read aloud, besides note markers.
+    silent: Vec<std::ops::Range<usize>>,
+    code: Vec<std::ops::Range<usize>>,
+    bodies: Vec<std::ops::Range<usize>>,
+    reference: Vec<std::ops::Range<usize>>,
+    quiet: Vec<std::ops::Range<usize>>,
+    drawings: Vec<std::ops::Range<usize>>,
+    styles: notes::Styles,
 }
 impl Builder {
     /// Trailing whitespace may already contain inline-image anchors. When a
@@ -421,6 +487,9 @@ impl Builder {
 }
 fn add_text(b: &mut Builder, s: &str) {
     for c in s.chars() {
+        // Hyphenation hints and zero-width marks would split words in search
+        // and narration. Joiners stay, because some scripts need them.
+        if matches!(c, '\u{ad}' | '\u{200b}' | '\u{2060}' | '\u{feff}') { continue; }
         if c.is_whitespace() {
             if !b.text.is_empty() && !b.text.ends_with(char::is_whitespace) {
                 b.text.push(' ')
@@ -429,33 +498,6 @@ fn add_text(b: &mut Builder, s: &str) {
             b.text.push(c)
         }
     }
-}
-
-/// Suppress references to notes, without discarding ordinary numeric links or
-/// mathematical superscripts. A bare number is not evidence of a footnote.
-fn is_note_reference(d: &Document, i: usize, name: &str) -> bool {
-    let has_token = |value: Option<&str>, candidates: &[&str]| {
-        value.is_some_and(|s| s.split_whitespace().any(|t| candidates.iter().any(|c| t.eq_ignore_ascii_case(c))))
-    };
-    if has_token(attr(d, i, "epub:type"), &["noteref"])
-        || has_token(attr(d, i, "role"), &["doc-noteref"])
-    {
-        return true;
-    }
-    if name != "a" {
-        return false;
-    }
-    let label = clean(&d.text(i));
-    let digits = label.trim_matches(['[', ']', '(', ')']);
-    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
-        return false;
-    }
-    let fragment = attr(d, i, "href").and_then(|href| href.rsplit_once('#').map(|(_, fragment)| fragment));
-    fragment.is_some_and(|id| {
-        let id = id.to_ascii_lowercase();
-        id.starts_with("fn") || id.starts_with("ftn") || id.starts_with("_ftn") || id.starts_with("footnote") || id.starts_with("endnote") || id.starts_with("note")
-            || (label != digits && !id.is_empty())
-    }) || has_token(attr(d, i, "class"), &["noteref", "footnote-ref", "footnote-reference"])
 }
 
 /// Recognize simple inline `display: none !important` declarations. The
@@ -490,21 +532,66 @@ fn inline_display_none(style: &str) -> bool {
 }
 
 /// Subtrees excluded from rendered and narrated chapter content. Reuse the
-/// same policy when selecting a synthetic chapter title.
-fn excluded_subtree(d: &Document, i: usize, name: &str) -> bool {
+/// same policy when selecting a synthetic chapter title. A note that the book
+/// hides, to show it as a pop-up, stays available to its marker.
+fn excluded_subtree(d: &Document, i: usize, name: &str, styles: &notes::Styles) -> bool {
     attr_has_token(d, i, "epub:type", "pagebreak")
         || attr_has_token(d, i, "role", "doc-pagebreak")
+        || notes::is_print_number(d, i)
         || matches!(name, "head" | "style" | "script" | "nav" | "noscript" | "template")
-        || attr(d, i, "hidden").is_some()
-        || attr(d, i, "style").is_some_and(inline_display_none)
+        || unspoken::is_fallback(name)
+        || ((attr(d, i, "hidden").is_some()
+            || attr(d, i, "style").is_some_and(inline_display_none)
+            || styles.hides(d, i, name)) && !notes::is_note_body(d, i, name))
 }
+
+/// The rules from a chapter's own style elements and linked stylesheets.
+fn chapter_styles(zip: &Archive<'_>, d: &Document, path: &str, cache: &mut HashMap<String, std::rc::Rc<notes::Stylesheet>>) -> notes::Styles {
+    let mut styles = notes::Styles::default();
+    let Some(head) = d.first("head") else { return styles; };
+    for &i in &d.nodes[head].children {
+        if d.local(i).eq_ignore_ascii_case("style") {
+            styles.0.push(notes::Stylesheet::parse(&d.text(i)).into());
+        } else if d.local(i).eq_ignore_ascii_case("link") && attr_has_token(d, i, "rel", "stylesheet") {
+            let Some(file) = attr(d, i, "href").and_then(|href| normalize_path(dir(path), href).ok()) else { continue; };
+            let sheet = cache.entry(file).or_insert_with_key(|file| {
+                let css = zip.read_bounded(file, 2 * 1024 * 1024).unwrap_or_default();
+                notes::Stylesheet::parse(&String::from_utf8_lossy(&css)).into()
+            });
+            styles.0.push(sheet.clone());
+        }
+    }
+    styles
+}
+
+fn is_block(name: &str) -> bool {
+    matches!(name, "p" | "li" | "blockquote" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "div" | "section" | "article" | "main"
+        | "aside" | "header" | "footer" | "figure" | "figcaption" | "table" | "caption" | "tr" | "dl" | "dt" | "dd" | "pre")
+}
+
+/// The element that an ID stands for: a note's own list item or paragraph, not
+/// the empty anchor inside it. A term's text is in the definition after it.
+fn anchor_owner(d: &Document, i: usize, name: &str, path: &[(usize, usize)]) -> Option<usize> {
+    let owner = if is_block(name) { i } else {
+        let blocks = || path.iter().rev().map(|&(node, _)| node).take(8);
+        blocks().find(|&node| matches!(d.local(node), "li" | "dd" | "dt" | "aside" | "tr"))
+            .or_else(|| blocks().find(|&node| is_block(d.local(node))))?
+    };
+    if d.local(owner) != "dt" { return Some(owner); }
+    let parent = path.iter().rev().map(|&(node, _)| node).find(|&node| d.nodes[node].children.contains(&owner))?;
+    d.nodes[parent].children.iter().copied().skip_while(|&node| node != owner).find(|&node| d.local(node) == "dd").or(Some(owner))
+}
+
+/// What surrounds an element while a chapter is read.
+#[derive(Clone, Copy, Default)]
+struct Inside { ruby: bool, pre: bool, math: bool, math_has_primary: bool, svg: bool, raised: bool, columns: bool }
 
 fn visit(d: &Document, i: usize, b: &mut Builder) {
-    visit_with_ruby(d, i, b, false, false, false, false, false);
+    visit_inside(d, i, b, Inside::default());
 }
 
-fn visit_with_ruby(d: &Document, i: usize, b: &mut Builder, inside_ruby: bool, inside_pre: bool,
-    inside_math: bool, math_has_primary: bool, inside_svg: bool) {
+fn visit_inside(d: &Document, i: usize, b: &mut Builder, inside: Inside) {
+    let Inside { ruby: inside_ruby, pre: inside_pre, math: inside_math, math_has_primary, svg: inside_svg, raised, columns } = inside;
     let n = &d.nodes[i];
     if n.name == "#text" {
         if inside_pre {
@@ -565,16 +652,26 @@ fn visit_with_ruby(d: &Document, i: usize, b: &mut Builder, inside_ruby: bool, i
     // descendants can duplicate alternate text or read concealed answers.
     // Do not use aria-hidden here: it affects accessibility rather than visual
     // rendering and visible text must remain available to the reader.
-    if excluded_subtree(d, i, &name) {
+    if excluded_subtree(d, i, &name, &b.styles) {
         return;
     }
+    add_anchors(d, i, &name, b);
     if name == "img" || name == "image" || (inside_svg && math_name == "image") {
+        // Only a picture among words can stand for some of them.
+        let block = b.path.iter().rev().map(|&(node, _)| node).find(|&node| is_block(d.local(node)));
+        let words = block.is_some_and(|block| !clean(&d.text(block)).is_empty());
+        if let Some(letters) = unspoken::pictured_letters(d, i).filter(|_| words) {
+            b.text.push_str(&letters);
+            return;
+        }
         if let Some(src) = attr(d, i, "src").or_else(|| attr(d, i, "href")).or_else(|| attr(d, i, "xlink:href")) {
             b.images.push((
                 b.text.len(),
                 src.into(),
                 attr(d, i, "alt").unwrap_or("").into(),
-            ))
+            ));
+            let heading = block.is_some_and(|block| matches!(d.local(block), "h1" | "h2" | "h3" | "h4" | "h5" | "h6"));
+            if let Some(title) = unspoken::pictured_heading(d, i).filter(|_| heading && !words) { b.text.push_str(&title); }
         }
         return;
     }
@@ -596,19 +693,33 @@ fn visit_with_ruby(d: &Document, i: usize, b: &mut Builder, inside_ruby: bool, i
         }
         return;
     }
-    if (name == "a" || name == "sup") && is_note_reference(d, i, &name) {
+    // Show a note marker as a small raised label whatever its markup was. It
+    // is never part of the sentence that narration reads.
+    let marker = notes::marker(d, i, &name, b, &b.styles, raised, inside_math);
+    if let Some((mark, shown)) = marker {
+        let mut inner = n.children.clone();
+        while let Some(node) = inner.pop() {
+            add_anchors(d, node, &d.local(node).to_ascii_lowercase(), b);
+            inner.extend(&d.nodes[node].children);
+        }
+        b.text.push_str(&shown);
+        b.formats.push((mark.range.start, mark.range.end, notes::MARKER.into()));
+        b.marks.push(mark);
         return;
     }
-    if name == "sup" && b.text.chars().next_back().is_some_and(|c| c.is_ascii_digit())
-        && !n.children.iter().all(|&child| {
-            let node = &d.nodes[child];
-            (node.name == "#text" && node.text.trim().is_empty())
-                || (d.local(child).eq_ignore_ascii_case("a") && is_note_reference(d, child, "a"))
-        })
-    {
-        let superscript = clean(&d.text(i));
-        if !superscript.is_empty() && superscript.chars().all(|c| c.is_ascii_digit()) {
-            b.text.push(' ');
+    let lowered = name == "sub" || (inside_math && math_name == "msub");
+    if name == "sup" || name == "sub" {
+        if let Some(digits) = unspoken::shifted_digits(&d.text(i), !lowered) {
+            b.text.push_str(&digits);
+            return;
+        }
+    }
+    if inside_math && matches!(math_name, "msup" | "msub") {
+        let parts: Vec<usize> = n.children.iter().copied().filter(|&child| d.nodes[child].name != "#text").collect();
+        if let Some(digits) = parts.get(1).filter(|_| parts.len() == 2).and_then(|&shifted| unspoken::shifted_digits(&d.text(shifted), !lowered)) {
+            visit_inside(d, parts[0], b, inside);
+            b.text.push_str(&digits);
+            return;
         }
     }
     // These elements are block-level by default. Many EPUBs use divs or
@@ -623,7 +734,7 @@ fn visit_with_ruby(d: &Document, i: usize, b: &mut Builder, inside_ruby: bool, i
     if matches!(name.as_str(), "td" | "th")
         && b.text.chars().next_back().is_some_and(|c| !c.is_whitespace())
     {
-        b.text.push(' ');
+        b.text.push_str(if columns { " · " } else { " " });
     }
     let block = match name.as_str() {
         "p" => Some(("paragraph", None)),
@@ -641,10 +752,53 @@ fn visit_with_ruby(d: &Document, i: usize, b: &mut Builder, inside_ruby: bool, i
         b.text.push_str("\n\n")
     }
     let start = b.text.len();
-    for &c in &n.children {
-        visit_with_ruby(d, c, b, inside_ruby, inside_pre, inside_math, math_has_primary, inside_svg)
+    let outer_block = b.block_start;
+    if block.is_some() { b.block_start = start; }
+    let marks_before = b.marks.len();
+    let raised = raised || name == "sup";
+    let columns = if name == "table" { unspoken::is_data_table(d, i) } else { columns };
+    // Browsers add the quotation marks; many publishers type them as well.
+    let quoted = name == "q" && !clean(&d.text(i)).starts_with(['“', '"', '‘', '\'', '«']);
+    if quoted { b.text.push('“'); }
+    if inside_math && math_name == "msqrt" { b.text.push('√'); }
+    b.path.push((i, 0));
+    for (at, &c) in n.children.iter().enumerate() {
+        if let Some(last) = b.path.last_mut() { last.1 = at; }
+        visit_inside(d, c, b, Inside { ruby: inside_ruby, pre: inside_pre, math: inside_math, math_has_primary, svg: inside_svg, raised, columns });
+        // Without a bar, "a/b" and "ab" would look the same.
+        if inside_math && math_name == "mfrac" && at + 1 < n.children.len() && !b.text.ends_with(char::is_whitespace)
+            && d.nodes[n.children[at + 1]].name != "#text" { b.text.push('/'); }
     }
+    if name == "q" && quoted { b.text.push('”'); }
+    b.path.pop();
+    b.block_start = outer_block;
     let end = b.text.trim_end().len();
+    if end > start {
+        if name == "sup" && b.marks.len() > marks_before + 1 && !b.text[start..end].chars().any(char::is_alphabetic) {
+            // Commas between markers that share one superscript.
+            b.silent.push(start..end);
+        }
+        if name == "a" && notes::is_return_link(d, i) {
+            b.formats.push((start, end, notes::MARKER.into()));
+            let leading = notes::is_leading(b, start);
+            b.marks.push(notes::Mark { range: start..end, kind: notes::LabelKind::Symbol, key: String::new(),
+                href: attr(d, i, "href").map(Into::into), leading, back: true });
+        }
+        if matches!(name.as_str(), "pre" | "code" | "kbd" | "samp") { b.code.push(start..end); }
+        if matches!(name.as_str(), "del" | "s" | "strike" | "button") || (name == "tr" && columns)
+            || (name == "pre" && unspoken::is_listing(d, i, &b.text[start..end]))
+            || (math_name == "math" && unspoken::is_long_formula(d, i, &b.text[start..end])) { b.silent.push(start..end); }
+        // Labels scattered over a drawing.
+        if math_name == "svg" { b.drawings.push(start..end); }
+        if notes::is_citation(d, i, &b.text[start..end]) {
+            b.formats.push((start, end, notes::MARKER.into()));
+            b.silent.push(start..end);
+        }
+        if notes::is_note_body(d, i, &name) { b.bodies.push(start..end); }
+        if notes::is_reference_matter(d, i, &name) { b.reference.push(start..end); }
+        if notes::is_boilerplate(d, i) { b.quiet.push(start..end); }
+        if block.is_some() { b.extents.insert(i, (start, end)); }
+    }
     let kind = match name.as_str() {
         "b" | "strong" => Some("bold"),
         "i" | "em" => Some("italic"),
@@ -655,6 +809,9 @@ fn visit_with_ruby(d: &Document, i: usize, b: &mut Builder, inside_ruby: bool, i
         if end > start {
             b.formats.push((start, end, kind.into()))
         }
+    }
+    if name == "a" && end > start {
+        if let Some(href) = attr(d, i, "href") { b.links.push((start, end, href.into())); }
     }
     if let Some((kind, level)) = block {
         if end > start {
@@ -684,22 +841,32 @@ fn visit_with_ruby(d: &Document, i: usize, b: &mut Builder, inside_ruby: bool, i
     }
 }
 
-fn visible_heading_title(d: &Document, root: usize) -> Option<String> {
+fn add_anchors(d: &Document, i: usize, name: &str, b: &mut Builder) {
+    for key in ["id", "xml:id", "name"] {
+        if let Some(id) = attr(d, i, key).filter(|_| key != "name" || name == "a") {
+            let owner = anchor_owner(d, i, name, &b.path);
+            b.anchors.push((b.text.len(), id.into(), owner));
+        }
+    }
+}
+
+fn visible_heading_title(d: &Document, root: usize, styles: &notes::Styles) -> Option<String> {
     // Preserve h1-before-h2-before-h3 precedence, while skipping excluded
     // ancestors and deriving text with the same filtering as the chapter.
     for wanted in ["h1", "h2", "h3"] {
         let mut pending = vec![root];
         while let Some(i) = pending.pop() {
             let name = d.local(i).to_ascii_lowercase();
-            if excluded_subtree(d, i, &name)
-                || ((name == "a" || name == "sup") && is_note_reference(d, i, &name))
-            {
+            if excluded_subtree(d, i, &name, styles) {
                 continue;
             }
             if name == wanted {
-                let mut heading = Builder::default();
+                let mut heading = Builder { styles: styles.clone(), ..Default::default() };
                 visit(d, i, &mut heading);
-                let title = clean(&heading.text);
+                // A note on the heading is not part of the chapter's name.
+                let mut title = heading.text;
+                for mark in heading.marks.iter().rev() { title.replace_range(mark.range.clone(), ""); }
+                let title = clean(&title);
                 if !title.is_empty() && !title.chars().all(|c| c.is_ascii_digit()) {
                     return Some(title);
                 }
@@ -752,7 +919,7 @@ pub fn migrate_heading_title_position(chapter: &Chapter, index: usize, sentence:
     if document_title(&doc).as_deref() != Some(chapter.title.as_str()) {
         return sentence;
     }
-    let legacy_title = visible_heading_title(&doc, doc.first("body").unwrap_or(0))
+    let legacy_title = visible_heading_title(&doc, doc.first("body").unwrap_or(0), &notes::Styles::default())
         .unwrap_or_else(|| format!("Chapter {}", index + 1));
     remap_title_position(chapter, &legacy_title, sentence)
 }
@@ -812,7 +979,31 @@ fn trim_grapheme_range(text: &str, start: usize, end: usize) -> Option<(usize, u
     Some((start + first, start + last + cluster.len()))
 }
 
-fn sentence_ranges(text: &str) -> Vec<(usize, usize)> {
+fn sentence_ranges(text: &str) -> Vec<(usize, usize)> { sentence_ranges_with(text, &[]) }
+
+/// "Fig. 2", "pp. 12–15" and "vol. IV" are one reference. These abbreviations
+/// can also end a sentence, so only a number after them joins the two.
+fn refers_to_number(abbreviation: &str, next: &str) -> bool {
+    let number = next.trim_start_matches(['(', '[', '§']).starts_with(|c: char| c.is_ascii_digit());
+    let roman = || {
+        let word = next.split(|c: char| !c.is_alphanumeric()).next().unwrap_or("");
+        // "I" is more often the pronoun, unless the reference ends with it.
+        let rest = next[word.len()..].trim_start();
+        !word.is_empty() && word.bytes().all(|b| b"IVXLC".contains(&b))
+            && (word != "I" || rest.is_empty() || rest.starts_with(|c: char| !c.is_alphabetic()) || rest.starts_with("of "))
+    };
+    match abbreviation {
+        "fig" | "figs" | "vol" | "vols" | "ch" | "chap" | "chaps" | "bk" | "bks" | "pt" | "pts" | "sec" | "secs" | "art" | "arts" | "pl" =>
+            number || roman(),
+        "pp" | "no" | "nos" | "nr" | "eq" | "eqs" | "eqn" | "eqns" | "para" | "paras" | "ex" | "exs" | "ll" | "vv" | "nn" | "ver"
+        | "tab" | "app" | "ca" | "approx" | "al" | "tel" | "rm" | "stat" => number,
+        _ => false,
+    }
+}
+
+/// `markers` holds the ends of note markers, in order. Publishers often set the
+/// next sentence straight after one, with no space between.
+fn sentence_ranges_with(text: &str, markers: &[usize]) -> Vec<(usize, usize)> {
     use unicode_segmentation::UnicodeSegmentation;
     let mut ranges = Vec::new();
     let mut start = 0;
@@ -881,9 +1072,14 @@ fn sentence_ranges(text: &str) -> Vec<(usize, usize)> {
                     | "jr"
                     | "st"
                     | "vs"
+                    | "gov"
+                    | "messrs"
+                    | "cf"
+                    | "viz"
                     | "e.g"
                     | "i.e"
             ) || (last == "etc" && next.chars().next().is_some_and(char::is_lowercase))
+                || refers_to_number(&last, next)
                 || initialism_continues
                 || (last.chars().count() == 1 && last.chars().all(char::is_alphabetic))
                 || (i > 0
@@ -914,7 +1110,9 @@ fn sentence_ranges(text: &str) -> Vec<(usize, usize)> {
             // CJK full-width sentence terminators do not require a following
             // space. Keep adjacent terminators together (e.g. "？！").
             let cjk_terminator = matches!(c, '。' | '！' | '？');
-            if following.is_some_and(|v| !v.is_whitespace()
+            let after_marker = markers.binary_search(&end).is_ok()
+                && following.is_some_and(|c| c.is_uppercase() || matches!(c, '“' | '‘' | '"'));
+            if !after_marker && following.is_some_and(|v| !v.is_whitespace()
                 && (!cjk_terminator || matches!(v, '.' | '!' | '?' | '。' | '！' | '？')))
             {
                 continue;
@@ -995,7 +1193,7 @@ fn split_long(text: &str, start: usize, end: usize) -> Vec<(usize, usize)> {
     }
     result
 }
-fn extract_chapter(
+fn extract_chapter_marks(
     zip: &Archive<'_>,
     d: &Document,
     path: &str,
@@ -1003,13 +1201,14 @@ fn extract_chapter(
     href: &str,
     content: String,
     index: usize,
-) -> Option<Chapter> {
+    styles: notes::Styles,
+) -> Option<(Chapter, navigation::Marks, notes::Found)> {
     let root = d.first("body").unwrap_or(0);
     let title = match document_title(d) {
         Some(title) if !numbered_filename_title(&title, path) => Some(title),
-        fallback => visible_heading_title(d, root).or(fallback),
+        fallback => visible_heading_title(d, root, &styles).or(fallback),
     }.unwrap_or_else(|| format!("Chapter {}", index + 1));
-    let mut b = Builder::default();
+    let mut b = Builder { styles, ..Default::default() };
     visit(d, root, &mut b);
     // Ordinary text never begins with whitespace, but a leading <pre> can
     // deliberately begin with indentation. Preserve its byte offsets.
@@ -1021,10 +1220,24 @@ fn extract_chapter(
     let prefix = title_prefix(&title);
     let offset = prefix.len();
     let spoken = format!("{prefix}{}", b.text);
+    let (plain, silent) = notes::plain_text(&b.text,
+        b.code.iter().cloned().chain(b.marks.iter().map(|mark| mark.range.clone())).collect());
+    for mark in &plain { b.formats.push((mark.range.start, mark.range.end, notes::MARKER.into())); }
+    b.marks.extend(plain);
+    b.marks.sort_by_key(|mark| mark.range.start);
+    b.silent.extend(silent);
+    b.silent.extend(unspoken::spans(&b.text));
+    // A fixed-layout page may have no words outside its drawing.
+    if b.drawings.iter().map(|range| range.len()).sum::<usize>() * 2 < b.text.len() { b.silent.append(&mut b.drawings); }
+    b.silent.extend(b.marks.iter().map(|mark| mark.range.clone()));
+    b.silent.sort_unstable_by_key(|range| (range.end, range.start));
     let mut all_ranges = Vec::new();
     if !b.text.is_empty() {
-        for (start, end) in sentence_ranges(&spoken) {
-            all_ranges.extend(split_long(&spoken, start, end));
+        // A marker after a full stop must not hide the end of the sentence.
+        let masked = notes::masked(&spoken, offset, &b.marks);
+        let ends: Vec<usize> = b.marks.iter().filter(|mark| !mark.leading).map(|mark| mark.range.end + offset).collect();
+        for (start, end) in sentence_ranges_with(&masked, &ends) {
+            all_ranges.extend(split_long(&masked, start, end));
         }
     }
     let sentences = all_ranges
@@ -1060,10 +1273,15 @@ fn extract_chapter(
                 } else {
                     (None, None, false, false)
                 };
+            let text = &spoken[start..end];
+            let silent: Vec<_> = b.silent[b.silent.partition_point(|range| range.end + offset <= start)..].iter()
+                .map(|range| range.start + offset..range.end + offset).take_while(|range| range.start < end)
+                .map(|range| range.start.saturating_sub(start)..range.end.min(end) - start).collect();
             Sentence {
+                spoken: notes::narration(text, &silent),
                 id: format!("{id}-s{n}"),
                 chapter_id: id.into(),
-                text: spoken[start..end].into(),
+                text: text.into(),
                 start_index: start,
                 end_index: end,
                 formatting,
@@ -1079,12 +1297,13 @@ fn extract_chapter(
         .iter()
         .enumerate()
         .filter_map(|(n, (pos, src, alt))| {
-            let src = if src.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:")) {
-                embedded_image_url(src)?
+            let found = if src.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:")) {
+                embedded_image_url(src)
             } else {
-                let image_path = normalize_path(dir(path), src).ok()?;
-                data_url(zip, &image_path, image_media(&image_path))?
+                normalize_path(dir(path), src).ok().and_then(|path| data_url(zip, &path, image_media(&path)))
             };
+            // Readers show the description where a picture cannot be shown.
+            let src = found.or_else(|| (!alt.trim().is_empty()).then(String::new))?;
             let at = pos + offset;
             let sentence_index = all_ranges
                 .iter()
@@ -1098,7 +1317,50 @@ fn extract_chapter(
             })
         })
         .collect();
-    Some(Chapter {
+    // Sentences that a range of text covers. Blocks and sentences share edges.
+    let covered = |range: &std::ops::Range<usize>| {
+        let first = all_ranges.partition_point(|(_, end)| *end <= range.start + offset);
+        first..all_ranges.partition_point(|(start, _)| *start < range.end + offset).max(first)
+    };
+    // An ID above the first text is the chapter's start, including its images.
+    let mut starts: Vec<(usize, usize)> = b.blocks.iter().map(|(start, end, _, _)| (*start, *end)).collect();
+    starts.sort_unstable();
+    let mut anchors = HashMap::new();
+    for (position, id, owner) in b.anchors {
+        let sentence = if b.text.get(..position).is_none_or(|before| before.trim().is_empty()) { 0 }
+            else { all_ranges.partition_point(|(_, end)| *end <= position + offset).min(all_ranges.len().saturating_sub(1)) };
+        // An anchor in an empty paragraph names the paragraph after it.
+        let extent = owner.and_then(|owner| b.extents.get(&owner).copied())
+            .or_else(|| starts.get(starts.partition_point(|(start, _)| *start < position)).copied());
+        let extent = extent.map_or(sentence..sentence, |(start, end)| covered(&(start..end)));
+        let extent = if extent.is_empty() { sentence..sentence + 1 } else { extent };
+        anchors.entry(id).or_insert(navigation::Anchor { sentence, extent });
+    }
+    // Only a sentence that is mostly link acts as one, so a reference inside prose still plays.
+    let mut found = notes::Found::default();
+    let mut links = Vec::new();
+    for (start, end, href) in b.links {
+        found.links.push((covered(&(start..end)).start, href.clone()));
+        let (start, end) = (start + offset, end + offset);
+        let first = all_ranges.partition_point(|(_, sentence_end)| *sentence_end <= start);
+        for (index, (from, to)) in all_ranges.iter().enumerate().skip(first).take_while(|(_, (from, _))| *from < end) {
+            if (end.min(*to) - start.max(*from)) * 2 > to - from { links.push((index, href.clone())); }
+        }
+    }
+    found.bodies = b.bodies.iter().map(covered).collect();
+    found.reference = b.reference.iter().map(covered).collect();
+    found.quiet = b.quiet.iter().map(covered).collect();
+    found.copyright = unspoken::is_copyright_page(&title, &plain_text)
+        || (plain_text.len() < 9000 && (0..d.nodes.len()).any(|i| attr_has_token(d, i, "epub:type", "copyright-page") || attr_has_token(d, i, "role", "doc-copyright-page")));
+    for mark in b.marks {
+        let sentence = covered(&mark.range).start;
+        if let Some(href) = &mark.href { found.links.push((sentence, href.clone())); }
+        let Some(&(from, to)) = all_ranges.get(sentence) else { continue; };
+        let (start, end) = (mark.range.start + offset, mark.range.end + offset);
+        if start >= from && end <= to { found.marks.push(notes::Placed { sentence, start: start - from, end: end - from, mark }); }
+    }
+    let marks = navigation::Marks { path: path.into(), anchors, links };
+    Some((Chapter {
         id: id.into(),
         href: href.into(),
         title,
@@ -1107,7 +1369,7 @@ fn extract_chapter(
         sentences,
         images,
         linear: true,
-    })
+    }, marks, found))
 }
 fn child_named(d: &Document, parent: usize, name: &str) -> Option<usize> {
     d.nodes[parent]
@@ -1197,6 +1459,9 @@ fn parse_ncx(d: &Document) -> Vec<TocItem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn extract_chapter(zip: &Archive<'_>, d: &Document, path: &str, id: &str, href: &str, content: String, index: usize) -> Option<Chapter> {
+        extract_chapter_marks(zip, d, path, id, href, content, index, chapter_styles(zip, d, path, &mut HashMap::new())).map(|(chapter, _, _)| chapter)
+    }
 
     #[test]
     fn cover_extraction_does_not_parse_chapters_and_matches_full_import() {
@@ -1559,8 +1824,9 @@ mod tests {
         let content = format!(r#"<html><body><p>Before.</p><img src="DATA:image/PNG;BASE64,{encoded}" alt="inline"/><img src="images/red.png" alt="archive"/><img src="data:image/png;base64,%%%" alt="malformed"/><img src="data:text/html;base64,SGVsbG8=" alt="unsupported"/><img src="https://example.org/test.png" alt="remote"/><p>After.</p></body></html>"#);
         for doc in [Document::parse(&content).unwrap(), Document::parse_html(&content).unwrap()] {
             let chapter = extract_chapter(&archive, &doc, "book.xhtml", "c", "book.xhtml", content.clone(), 0).unwrap();
-            assert_eq!(chapter.images.iter().map(|image| image.alt.as_str()).collect::<Vec<_>>(), ["inline", "archive"]);
-            for image in &chapter.images {
+            assert_eq!(chapter.images.iter().map(|image| image.alt.as_str()).collect::<Vec<_>>(), ["inline", "archive", "malformed", "unsupported", "remote"]);
+            assert!(chapter.images[2..].iter().all(|image| image.src.is_empty()));
+            for image in &chapter.images[..2] {
                 assert_eq!(image.src, format!("data:image/png;base64,{encoded}"));
                 assert!(image.sentence_index <= chapter.sentences.len());
             }
@@ -1678,7 +1944,7 @@ mod tests {
         let content = r#"<html><body><h1>Results</h1><p>Before.</p><table><caption>Scores</caption><thead><tr><th>Name</th><th>Score</th></tr></thead><tbody><tr><td><b>Álice</b></td><td>42</td><td hidden="hidden">secret</td></tr><tr><td>Bob</td><td>17</td></tr></tbody></table><p>After.</p></body></html>"#;
         for doc in [Document::parse(content).unwrap(), Document::parse_html(content).unwrap()] {
             let chapter = extract_chapter(&archive, &doc, "book.xhtml", "c", "book.xhtml", content.into(), 0).unwrap();
-            assert_eq!(chapter.plain_text, "Results\n\nBefore.\n\nScores\n\nName Score\n\nÁlice 42\n\nBob 17\n\nAfter.");
+            assert_eq!(chapter.plain_text, "Results\n\nBefore.\n\nScores\n\nName · Score\n\nÁlice · 42\n\nBob · 17\n\nAfter.");
             let spoken = format!("{}{}", title_prefix(&chapter.title), chapter.plain_text);
             for sentence in &chapter.sentences {
                 assert_eq!(&spoken[sentence.start_index..sentence.end_index], sentence.text);
@@ -1688,7 +1954,7 @@ mod tests {
                     assert!(span.end_index <= sentence.text.len());
                 }
             }
-            let alice = chapter.sentences.iter().find(|s| s.text == "Álice 42").unwrap();
+            let alice = chapter.sentences.iter().find(|s| s.text == "Álice · 42").unwrap();
             assert!(alice.formatting.iter().any(|span| span.kind == "bold" && &alice.text[span.start_index..span.end_index] == "Álice"));
         }
     }
@@ -1917,7 +2183,8 @@ mod tests {
         let content = r##"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><p>In <a href="years/1984.xhtml">1984</a>, <a href="#chapter-2">2</a> means 3<sup>2</sup> and m<sup>2</sup>. Note 3<sup><a href="#fn1">1</a></sup>, other<a href="#source">[2]</a>, typed<a epub:type="noteref" href="#n3">3</a> and role<a role="doc-noteref" href="#n4">4</a>.</p></body></html>"##;
         for doc in [Document::parse(content).unwrap(), Document::parse_html(content).unwrap()] {
             let chapter = extract_chapter(&archive, &doc, "book.xhtml", "c", "book.xhtml", content.into(), 0).unwrap();
-            assert_eq!(chapter.plain_text, "In 1984, 2 means 3 2 and m2. Note 3, other, typed and role.");
+            assert_eq!(chapter.plain_text, "In 1984, 2 means 3² and m². Note 3¹, other², typed³ and role⁴.");
+            assert_eq!(chapter.sentences[2].spoken(), "Note 3  , other  , typed   and role   .");
             let spoken = format!("{}{}", title_prefix(&chapter.title), chapter.plain_text);
             for sentence in &chapter.sentences {
                 assert_eq!(&spoken[sentence.start_index..sentence.end_index], sentence.text);
@@ -1979,6 +2246,7 @@ mod tests {
             cover: None,
             chapters: vec![chapter],
             toc: vec![],
+            navigation: Default::default(),
         };
         let narrated: Vec<_> = speech_cursor::SpeechCursor::new(&book, 0, 0).collect();
         assert_eq!(
@@ -2093,6 +2361,18 @@ mod tests {
         assert_eq!(sentences, ["「本当？！」", "次です。", "『はい！』", "終わり。"]);
         assert!(ranges.iter().all(|&(a, b)| text.is_char_boundary(a) && text.is_char_boundary(b)));
     }
+    #[test]
+    fn numbered_references_stay_whole() {
+        let split = |text: &str| sentence_ranges(text).into_iter().map(|(start, end)| text[start..end].trim().to_owned()).collect::<Vec<_>>();
+        for whole in ["See Fig. 2 and pp. 12–15.", "It is in vol. IV, ch. 3 of the work.", "Opus No. 5 came first.", "As Smith et al. (2019) found, it rose.",
+            "Compare cf. Smith and Gov. Lee.", "By ca. 1850 it was gone."] {
+            assert_eq!(split(whole), [whole]);
+        }
+        assert_eq!(split("He said no. Nobody moved."), ["He said no.", "Nobody moved."]);
+        assert_eq!(split("She studied art. I did not."), ["She studied art.", "I did not."]);
+        assert_eq!(split("It was a work of art. Later it burned."), ["It was a work of art.", "Later it burned."]);
+    }
+
     #[test]
     fn title_and_date_abbreviations_do_not_interrupt_narration() {
         let s = "On Jan. 5, Col. Rivera met the U.S. ambassador. She left.";

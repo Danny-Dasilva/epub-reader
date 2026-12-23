@@ -88,10 +88,9 @@ impl ProgressPreview {
             progress.finished_at(chapter, progress.sentence_index)));
         let (before, total) = index.book_position(chapter_index, chapter_before)?;
         let (before, total) = (before as u128, total as u128);
-        let title = chapter.title.trim();
         Some(Self { chapter_id: progress.chapter_id.clone(), sentence_index: progress.sentence_index,
             updated_at_ms: progress.updated_at_ms, sentence_finished: progress.sentence_finished,
-            chapter_title: if title.is_empty() { format!("Chapter {}", chapter_index + 1) } else { title.to_owned() },
+            chapter_title: book.place_name(chapter_index, progress.sentence_index),
             // Rounded whole percentages must not claim completion while any
             // visible sentence remains, even in books with hundreds of rows.
             book_percent: (total > 0).then(|| {
@@ -166,6 +165,21 @@ pub fn resolve_sentence_progress(chapter: &reader_epub::Chapter, progress: &Prog
         (Some((index, _)), None) => return index,
         (Some(_), Some(_)) => return bounded,
         _ => {}
+    }
+    // Earlier versions dropped note markers or stored them as ordinary digits,
+    // and did not end a sentence at one. Its letters still identify it.
+    let letters = |text: &str| text.chars().filter(|c| c.is_alphabetic()).collect::<String>();
+    let saved_letters = letters(&progress.sentence_text);
+    if saved_letters.chars().count() >= 12 {
+        let keys: Vec<String> = sentences.iter().map(|sentence| letters(&sentence.text)).collect();
+        let unique = |test: &dyn Fn(&str) -> bool| {
+            let mut found = keys.iter().enumerate().filter(|(_, key)| test(key)).map(|(index, _)| index);
+            found.next().filter(|_| found.next().is_none())
+        };
+        if let Some(index) = unique(&|key| key == saved_letters) { return index; }
+        // A sentence that used to run on past its marker now starts there.
+        let marked = |index: &usize| sentences[*index].spoken.is_some();
+        if let Some(index) = unique(&|key| key.chars().count() >= 12 && saved_letters.starts_with(key)).filter(marked) { return index; }
     }
     // A parser update can merge a previously split sentence or split an old
     // one. Recover only a unique exact prefix/suffix relationship; repeated
@@ -846,7 +860,7 @@ mod tests {
             id: String::new(), chapter_id: String::new(), text: text.into(),
             start_index: 0, end_index: 0, formatting: vec![],
             block_type: heading.then(|| "heading".into()), block_level: None,
-            is_block_start: heading, is_block_end: false,
+            is_block_start: heading, is_block_end: false, spoken: None,
         };
         chapter.sentences = vec![sentence("Intro.", false), sentence("Intro", true),
             sentence("A", false), sentence("A", false), sentence("A", false)];
@@ -1126,6 +1140,30 @@ mod tests {
     }
 
     #[test]
+    fn a_place_saved_before_note_markers_were_kept_apart_is_found() {
+        let mut book = reader_epub::parse_epub(EPUB).unwrap();
+        let chapter = &mut book.chapters[0];
+        assert!(chapter.sentences.len() >= 3);
+        chapter.sentences[0].text = "first".into();
+        chapter.sentences[1].text = "moved".into();
+        chapter.sentences[2].text = "last".into();
+        chapter.sentences[2].text = "He wrote about listening.¹⁶".into();
+        chapter.sentences[2].spoken = Some("He wrote about listening.      ".into());
+        for saved in ["He wrote about listening.16", "He wrote about listening. 16", "He wrote about listening.16 The next sentence was joined to it."] {
+            let progress = Progress {
+                #[cfg(feature = "completed-chapter-clock")]
+                completed_chapter_ms: None,
+                sentence_finished: false,
+                chapter_id: chapter.id.clone(),
+                sentence_index: 0,
+                sentence_text: saved.into(),
+                updated_at_ms: 0,
+            };
+            assert_eq!(resolve_sentence_progress(chapter, &progress), 2, "{saved}");
+        }
+    }
+
+    #[test]
     fn progress_recovers_only_a_unique_exact_sentence_match() {
         let mut book = reader_epub::parse_epub(EPUB).unwrap();
         let chapter = &mut book.chapters[0];
@@ -1302,7 +1340,7 @@ mod tests {
         chapter.sentences = (0..300).map(|i| reader_epub::Sentence {
             id: format!("s{i}"), chapter_id: chapter.id.clone(), text: format!("Sentence {i}."),
             start_index: 0, end_index: 0, formatting: vec![], block_type: None,
-            block_level: None, is_block_start: true, is_block_end: true,
+            block_level: None, is_block_start: true, is_block_end: true, spoken: None,
         }).collect();
         let mut progress = Progress {
             #[cfg(feature = "completed-chapter-clock")]

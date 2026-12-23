@@ -23,6 +23,52 @@ pub fn estimated_finish_time(remaining_seconds: u64) -> Option<String> {
     }).ok().flatten()
 }
 
+const UPDATE_CLASS: &str = "dev.gpui.mobile.AppUpdate";
+
+pub fn app_update() -> Option<crate::app_update::AppUpdate> {
+    bridge::with_env(|env| {
+        let activity = bridge::activity(env)?;
+        let class = bridge::find_app_class(env, UPDATE_CLASS)?;
+        let value = env.call_static_method(&class, jni::jni_str!("snapshot"),
+            jni::jni_sig!("(Landroid/app/Activity;)Ljava/lang/String;"), &[JValue::Object(&activity)])
+            .and_then(|value| value.l()).map_err(|error| error.to_string())?;
+        Ok(crate::app_update::parse(&bridge::get_string(env, &value)))
+    }).ok().flatten()
+}
+
+pub fn check_for_app_update() -> Result<(), String> {
+    bridge::with_env(|env| {
+        let activity = bridge::activity(env)?;
+        let class = bridge::find_app_class(env, UPDATE_CLASS)?;
+        env.call_static_method(&class, jni::jni_str!("checkNow"),
+            jni::jni_sig!("(Landroid/app/Activity;)V"), &[JValue::Object(&activity)])
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    })
+}
+
+pub fn install_app_update() -> Result<(), String> {
+    bridge::with_env(|env| {
+        let activity = bridge::activity(env)?;
+        let class = bridge::find_app_class(env, UPDATE_CLASS)?;
+        env.call_static_method(&class, jni::jni_str!("installNow"),
+            jni::jni_sig!("(Landroid/app/Activity;)V"), &[JValue::Object(&activity)])
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    })
+}
+
+pub fn set_automatic_app_updates(value: bool) -> Result<(), String> {
+    bridge::with_env(|env| {
+        let activity = bridge::activity(env)?;
+        let class = bridge::find_app_class(env, UPDATE_CLASS)?;
+        env.call_static_method(&class, jni::jni_str!("setAutomatic"),
+            jni::jni_sig!("(Landroid/app/Activity;Z)V"), &[JValue::Object(&activity), JValue::Bool(value)])
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    })
+}
+
 pub fn generation_speed() -> u32 {
     bridge::with_env(|env| {
         let activity = bridge::activity(env)?;

@@ -57,6 +57,14 @@ export function bookCompletionLabel(layout, chapter, finished) {
     ? 'Book complete' : 'Narration complete · later chapters available';
 }
 
+// What the narrator says for a sentence: its text with note markers and other
+// silent ranges blanked out, or nothing for a note, table or listing. Blanks
+// keep the length, so word positions still match the visible text.
+export function narrated(sentence) {
+  const text = sentence.spoken ?? sentence.text;
+  return text.trim() ? text : '';
+}
+
 // Build one chapter only when the streaming consumer requests it.
 export function* narrationSegmentIterator(book, firstChapter, firstSentence) {
   for (let chapterIndex = firstChapter; chapterIndex < book.chapters.length; chapterIndex++) {
@@ -64,7 +72,7 @@ export function* narrationSegmentIterator(book, firstChapter, firstSentence) {
     if (chapterIndex !== firstChapter && chapter.linear === false) continue;
     let start = chapterIndex === firstChapter ? firstSentence : 0;
     if (start === 0 && startsWithDuplicateTitle(chapter)) start = 1;
-    yield { chapter: chapterIndex, start, text: chapter.sentences.slice(start).map(sentence => sentence.text).join(' ') };
+    yield { chapter: chapterIndex, start, text: chapter.sentences.slice(start).map(narrated).filter(Boolean).join(' ') };
   }
 }
 
@@ -82,7 +90,7 @@ export function* narrationSentenceIterator(book, firstChapter, firstSentence) {
     let start = chapterIndex === firstChapter ? firstSentence : 0;
     if (start === 0 && startsWithDuplicateTitle(chapter)) start = 1;
     for (let sentenceIndex = start; sentenceIndex < chapter.sentences.length; sentenceIndex++) {
-      const text = chapter.sentences[sentenceIndex].text;
+      const text = narrated(chapter.sentences[sentenceIndex]);
       if (text) yield { chapter: chapterIndex, start: sentenceIndex, text };
     }
   }

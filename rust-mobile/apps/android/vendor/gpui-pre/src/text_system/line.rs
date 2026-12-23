@@ -538,11 +538,26 @@ impl WrappedLine {
             underline: None,
             strikethrough: None,
         };
-        let decorations = [
-            decoration(range.start, None),
-            decoration(range.len(), Some(color)),
-            decoration(self.len() - range.end, None),
-        ];
+        // Leave out the space each visual line ends with, so a mark stops at its last word.
+        let glyph_start = |boundary: &WrapBoundary| self.layout.unwrapped_layout.runs
+            .get(boundary.run_ix).and_then(|run| run.glyphs.get(boundary.glyph_ix)).map(|glyph| glyph.index);
+        let mut decorations = Vec::with_capacity(self.wrap_boundaries.len() * 2 + 3);
+        let mut painted = 0;
+        let mut start = range.start;
+        let ends = self.wrap_boundaries.iter().filter_map(glyph_start)
+            .filter(|end| *end > range.start && *end < range.end).chain([range.end]);
+        for end in ends {
+            // Right-to-left runs can report boundaries out of source order.
+            let Some(words) = (start < end).then(|| self.text.get(start..end)).flatten() else { continue; };
+            let trimmed = start + words.trim_end().len();
+            if trimmed > start {
+                decorations.push(decoration(start - painted, None));
+                decorations.push(decoration(trimmed - start, Some(color)));
+                painted = trimmed;
+            }
+            start = end;
+        }
+        decorations.push(decoration(self.len() - painted, None));
         let height = (self.layout.unwrapped_layout.font_size + px(5.)).min(line_height);
         let inset = (line_height - height) * 0.5;
         paint_line_background(
@@ -557,7 +572,9 @@ impl WrappedLine {
             cx,
             |window, bounds, color| {
                 if bounds.size.width > px(0.) && height > px(0.) {
-                    let mark = Bounds::new(bounds.origin + point(px(0.), inset), size(bounds.size.width, height));
+                    // Breathing room beside the glyphs. Layout is unaffected.
+                    let pad = px(2.);
+                    let mark = Bounds::new(bounds.origin + point(-pad, inset), size(bounds.size.width + pad * 2., height));
                     window.paint_quad(fill(mark, color).corner_radii(px(5.).min(bounds.size.width * 0.5)));
                 }
             },

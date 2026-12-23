@@ -151,7 +151,7 @@ fn sentence(text: &str, block: Option<&str>, start: bool, end: bool) -> Sentence
         block_type: block.map(str::to_owned),
         block_level: None,
         is_block_start: start,
-        is_block_end: end,
+        is_block_end: end, spoken: None,
     }
 }
 

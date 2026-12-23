@@ -75,13 +75,14 @@ pub fn compact_queue_labels(waiting: usize, queued: usize, ahead: usize) -> [Str
 
 /// Keep outstanding stopped preparation visible even when the detailed
 /// status panel is clipped or scrolled at large system font sizes.
+pub const CACHE_FULL: &str = "Audio cache full · Play or seek ahead";
+
 pub fn stopped_preload_visual(waiting: usize, cache_full: bool) -> Option<(String, Option<String>)> {
-    const FULL: &str = "Audio cache full · Play or seek ahead";
     match (waiting, cache_full) {
         (0, false) => None,
-        (0, true) => Some((FULL.into(), None)),
+        (0, true) => Some((CACHE_FULL.into(), None)),
         (waiting, false) => Some((format!("{waiting} to prepare"), None)),
-        (waiting, true) => Some((format!("{waiting} to prepare"), Some(FULL.into()))),
+        (waiting, true) => Some((format!("{waiting} to prepare"), Some(CACHE_FULL.into()))),
     }
 }
 
@@ -103,6 +104,14 @@ pub fn slider_description(summary: &str, queue: Option<&str>, prepared: Option<&
         result.push_str(text);
     }
     result
+}
+
+/// Sentences from `start` whose speech is complete, counted from the painted
+/// runs so the number always matches the ready part of the bar.
+/// `spoken` counts the sentences of a stored range that are read out.
+pub fn ready_from(runs: &[Run], start: usize, spoken: impl Fn(Range<usize>) -> usize) -> usize {
+    runs.iter().filter(|run| matches!(run.state, State::Aligned | State::Retained | State::Saved | State::Queued))
+        .map(|run| run.range.start.max(start)..run.range.end).filter(|range| !range.is_empty()).map(spoken).sum()
 }
 
 /// Show chapter TTS coverage alongside fully playable audio near the position.
@@ -483,6 +492,8 @@ mod tests {
                  Some(State::Queued), Some(State::Preparing), Some(State::Waiting), Some(State::Pending)]);
         assert_eq!(state_at(&track, 8), None);
         assert_eq!(state_at(&[], 0), None);
+        // Aligned, retained and queued speech counts; preparing and waiting do not.
+        assert_eq!((ready_from(&track, 2, |range| range.len()), ready_from(&track, 4, |range| range.len()), ready_from(&track, 5, |range| range.len())), (3, 1, 0));
     }
     #[test]
     fn priority_and_completion_preserve_exact_coverage() {

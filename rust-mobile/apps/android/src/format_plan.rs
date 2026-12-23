@@ -4,6 +4,10 @@ use std::ops::Range;
 pub const BOLD: u8 = 1;
 pub const ITALIC: u8 = 2;
 pub const UNDERLINE: u8 = 4;
+/// A note marker: shown as a link and never read out.
+pub const NOTE: u8 = 8;
+/// A whole sentence that is not read out, such as the text of a note.
+pub const QUIET: u8 = 16;
 
 /// Most visible formatting spans have only a few decoration boundaries.
 /// Keep those on the stack, but preserve arbitrary-size paragraphs via spill.
@@ -71,12 +75,12 @@ impl FormatPlan {
                 debug_assert!(false, "invalid row formatting range");
                 continue;
             }
-            let kind = match kind { "bold" => 1, "italic" => 2, "underline" => 3, _ => 0 };
+            let kind = match kind { "bold" => 1, "italic" => 2, "underline" => 3, "noteref" => 4, "quiet" => 5, _ => 0 };
             events.push((range.start, kind, 1));
             events.push((range.end, kind, -1));
         }
         events.sort_unstable_by_key(|event| event.0);
-        let mut active = [0i64; 4];
+        let mut active = [0i64; 6];
         let mut spans = Vec::with_capacity(events.len());
         let mut i = 0;
         while i < events.len() {
@@ -93,6 +97,8 @@ impl FormatPlan {
                 if active[1] > 0 { mask |= BOLD; }
                 if active[2] > 0 { mask |= ITALIC; }
                 if active[3] > 0 { mask |= UNDERLINE; }
+                if active[4] > 0 { mask |= NOTE; }
+                if active[5] > 0 { mask |= QUIET; }
                 spans.push((at..next, mask));
             }
         }

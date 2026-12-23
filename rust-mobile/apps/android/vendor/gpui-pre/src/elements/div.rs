@@ -2020,6 +2020,8 @@ impl Element for Div {
         };
 
         if let Some(scroll_handle) = self.interactivity.tracked_scroll_handle.as_ref() {
+            // A view drawn for the first time has no bounds from an earlier frame yet.
+            scroll_handle.0.borrow_mut().bounds = bounds;
             scroll_handle.scroll_to_active_item();
         }
 

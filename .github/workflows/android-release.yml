@@ -1,0 +1,104 @@
+name: Android release
+
+# Every push that changes the app publishes a release, which installed copies
+# then pick up. A newer push replaces a build still in progress.
+on:
+  push:
+    branches: [main, rust-mobile-port]
+    paths:
+      - .github/workflows/android-release.yml
+      - rust-mobile/**
+      - '!rust-mobile/**/*.md'
+      - '!rust-mobile/apps/desktop/**'
+      - '!rust-mobile/apps/web/**'
+      - '!rust-mobile/benchmarks/**'
+  workflow_dispatch:
+
+concurrency:
+  group: android-release
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+env:
+  RUST: 1.97.1
+  NDK: 27.1.12297006
+  CARGO_TERM_COLOR: never
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: rust-mobile
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchains
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --target aarch64-linux-android
+          rustup default "$RUST"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK" "platforms;android-36" "build-tools;36.0.0" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/cargo-ndk
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            rust-mobile/target
+          key: build-${{ env.RUST }}-${{ hashFiles('rust-mobile/**/Cargo.lock', 'rust-mobile/apps/android/gradle/**/*.kts') }}
+          restore-keys: build-${{ env.RUST }}-
+      - uses: actions/cache@v4
+        with:
+          path: |
+            rust-mobile/assets/android/models
+            rust-mobile/assets/android/espeak-build/package
+            public/models/inflect
+          key: voices-${{ hashFiles('rust-mobile/scripts/*.sh', 'rust-mobile/assets/android/*.sh', 'rust-mobile/assets/android/*.sha256') }}
+      - name: Test
+        run: |
+          cargo test --workspace --locked
+          bash scripts/test-android-timeline.sh
+      - name: Voices and eSpeak
+        run: bash scripts/stage-android-release.sh
+      - name: Version
+        env:
+          BUILD: ${{ github.run_number }}
+        run: |
+          echo "NARRATOR_BUILD=$BUILD" >> "$GITHUB_ENV"
+          echo "VERSION=$(cat VERSION).$BUILD" >> "$GITHUB_ENV"
+      - name: Native library
+        working-directory: rust-mobile/apps/android
+        run: |
+          command -v cargo-ndk > /dev/null || cargo install cargo-ndk --version 4.1.2 --locked
+          cargo ndk -t arm64-v8a -P 26 -o gradle/app/src/main/jniLibs build --release --locked
+          rm -f gradle/app/src/main/jniLibs/arm64-v8a/libgpui_mobile.so
+      - name: APK
+        working-directory: rust-mobile/apps/android/gradle
+        env:
+          KEYSTORE: ${{ secrets.NARRATOR_KEYSTORE_BASE64 }}
+          NARRATOR_KEYSTORE_PASSWORD: ${{ secrets.NARRATOR_KEYSTORE_PASSWORD }}
+          NARRATOR_KEY_ALIAS: ${{ secrets.NARRATOR_KEY_ALIAS }}
+        run: |
+          export NARRATOR_KEYSTORE="$RUNNER_TEMP/release.keystore"
+          trap 'rm -f "$NARRATOR_KEYSTORE"' EXIT
+          base64 --decode <<< "$KEYSTORE" > "$NARRATOR_KEYSTORE"
+          bash ./gradlew --no-daemon --quiet assembleRelease
+          mv app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/narrator-$VERSION.apk"
+      - name: Verify
+        run: bash scripts/verify-android-release.sh "$RUNNER_TEMP/narrator-$VERSION.apk" "$VERSION"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printf 'Install `narrator-%s.apk` on a 64-bit ARM phone with Android 8 or later. Installed copies update themselves.\n\n' "$VERSION" > "$RUNNER_TEMP/notes.md"
+          gh release create "v$VERSION" "$RUNNER_TEMP/narrator-$VERSION.apk" --target "$GITHUB_SHA" \
+            --title "Narrator $VERSION" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes

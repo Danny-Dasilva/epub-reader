@@ -4,7 +4,7 @@ This Android-first GPUI reader provides a persistent library, EPUB and web
 backup import, search, voice models, word highlighting, and a
 Media3 playback service. The service owns synthesis and lazily traverses the shared book;
 the interface follows sentence boundaries and allows manual scrolling. Voice
-preference persists. Auto uses the bundled Chotu Heart voice, then bundled
+preference persists. Auto uses the bundled mesm-tts Heart voice, then bundled
 Paradee Heart. Without either bundle it uses a saved idle Phonon speed probe
 when available, and otherwise chooses the conservative available model. The versioned probe
 measures warmed full-sentence synthesis plus CTC alignment against the actual
@@ -60,32 +60,55 @@ windows, Details uses the reading pane until it closes. The landscape seek
 preview also uses that pane so the current position and live queue stay visible
 while the seek is held. In compact search, sentence
 controls return after search closes. On Android API 30 and later, an
-application-level inset bridge adjusts the reader for a bottom-docked keyboard.
+application-level inset bridge adjusts the reader for a bottom-docked keyboard
+and the measured status bar or cutout. It listens on the window's root view,
+because Android 14 and earlier consume those insets before the content view.
 In tight landscape search, the player bar is hidden until the keyboard closes.
-One API 35 emulator covered rotation, search and dismissal; floating keyboards,
-OEM behavior and physical devices remain unverified. API 26–29 retains the
-previous layout and its keyboard-overlap limitation; system-bar padding remains
-static. See the [IME candidate report](../../benchmarks/results/android-ime-normal-candidate-2026-11-09/README.md).
+An API 34 emulator and a Pixel 9 Pro XL covered search and dismissal in
+portrait, and one API 35 emulator covered rotation; floating keyboards and other
+OEM behavior remain unverified. API 26–29 retains the previous layout and its
+keyboard-overlap limitation, with 24 dp of status bar padding. See the [IME candidate report](../../benchmarks/results/android-ime-normal-candidate-2026-11-09/README.md).
 
 At 320 dp and wider the player labels the chapter and Settings buttons. The
 centered Play button measures 56 × 52 dp at 320 dp and grows to 72 × 52 dp
 as space allows. All seven controls fit on one row from 312 dp wide. The
 compact reader announces steady playback on the Pause button and uses that
-space for book text. The chapter track, queue counts, paused notice, and
-playback warnings still appear in the reader.
+space for book text. Portrait phones announce the paused and stopped labels there
+too. Playback warnings still appear in the reader.
 
-The compact footer shows the current sentence fraction, chapter percentage,
-and remaining time together. **Details** keeps that summary above a scrollable
-panel. TTS coverage, sentence position, and remaining times appear first.
+The portrait phone footer shows the time and percentage left in the chapter and
+in the book, then the sentence number and how many of the sentences ahead are
+preloaded. The solid track follows the web timeline: purple for played, orange
+for preloaded, green once words are aligned. Time left covers narrated chapters;
+the book percentage also counts supplementary ones. **Details** keeps that summary
+above a scrollable panel with TTS coverage and the queue counts.
 Scroll the panel for the rest of the chapter and queue statistics and
 the timeline key. The footer uses the compact arrangement at 375 dp with
 175% system text. Below 340 dp at that text size, the time estimate uses
-**Book** or **Narration** beside the duration. The track and Details announce
+**Book** or **Narration** beside the duration in landscape. The track and Details announce
 the full remaining-time label. Opening Details reveals the sentence controls
 alongside the chapter slider and transport. Sentence buttons, hardware Up/Down
 keys and system Next/Previous follow all readable chapters, including
 supplementary material. System −15/+15 skip four visible sentences within the
 chapter. Automatic playback follows the EPUB’s linear order.
+
+The reading position is saved on every pause, seek and chapter change, and every
+five seconds during playback. Scrolling while nothing is playing moves the
+position to the first full sentence on screen once the scroll settles, so silent
+reading is saved too. Paused speech keeps its place while you look around.
+
+The chapter title opens **Contents**: the publisher's own table of contents, with
+an estimated length for each entry, opened at the current one. Lines of a
+contents page inside the book are links too. **Previous** first returns to the
+start of a chapter under way, then goes to the one before. After any jump, a
+**Back to …** button returns to the earlier place for ten seconds. Files the
+publisher leaves out of the contents are named from their opening words when
+their title is only a filename, and that filename is not shown or read out.
+
+On phones, search fills the screen down to the keyboard. Results are grouped by
+chapter, each with its page and percentage through the book. Scrolling them hides
+the keyboard. Back closes the open panel first and then leaves the app, with
+speech still playing.
 
 After reopening a saved position, Android prepares the selected sentence and
 the rest of the chapter ahead first. Earlier sentences can then use spare
@@ -349,8 +372,8 @@ synthetic headings. While playing they cancel the old session and start at the
 new sentence; a paused or stopped selection waits for Play. A running sleep
 countdown carries its remaining playback time into the new epoch. During
 sentence stepping, crossing the chapter boundary can expire the chapter timer.
-The chapter arrows stop playback and move an armed chapter timer to the selected
-chapter. Opening a search result also moves the timer to the selected chapter
+The chapter arrows keep speech playing, or paused, in the new chapter and move an
+armed chapter timer to it. Opening a search result also moves the timer to the selected chapter
 and starts narration at the matching sentence. The handoff uses the latest
 background-sampled playback frame
 before requesting asynchronous output stop. The adaptive 8–33 ms watcher, 100 ms tracker,
@@ -416,39 +439,40 @@ exact eSpeak native library and voice data using the provisioning procedure in
 `provision-android-assets.sh --stage-jni`. The official ONNX Runtime Android
 AAR is pulled by Gradle. Bundle the models with `bash rust-mobile/assets/android/download-paradee.sh`,
 `bash rust-mobile/assets/android/download-kale.sh` and
-`bash rust-mobile/scripts/download-chotu.sh` from the repository
+`bash rust-mobile/scripts/download-mesm.sh` from the repository
 root before assembling the APK. The scripts pin and verify the model and
-pronunciation assets. In **Settings → Voice**, choose **Chotu v0.3**,
+pronunciation assets. In **Settings → Voice**, choose **Mesm**,
 **Paradee 8M v1.3** or **Kale Nano**, then choose a speaker. The app saves the
 selected model and speaker and prepares matching speech for the current
-reading position. **Auto** starts with Chotu Heart when the bundled model is
+reading position. **Auto** starts with mesm-tts Heart when the bundled model is
 available, then Paradee Heart.
 
-Chotu v0.3 (792K parameters, Apache-2.0) offers six US English speakers:
-Heart (default), Bella, Nicole, Fenrir, Michael and Adam. It reuses Paradee's
-US English Misaki dictionaries and G2P, so the Paradee bundle is required.
-Chotu generates at a fixed rate; playback speed still applies. The UK
-Chotu voices are not exposed because they need British G2P. The app
-applies a fixed gain (0.6) and a 0.84 peak ceiling so Chotu's level matches
-Paradee. On a 16-sentence desktop check, Chotu synthesized about 5× faster
-than Paradee (RTF 0.005 vs 0.026). wav2vec2 ASR word error was 7.9% for Chotu
-and 5.1% for Paradee. On an x86_64 emulator translating arm64, first PCM took
-about 0.36 s for Chotu and 2.35 s for Paradee. Physical-device speed and
-listening quality are unverified.
-[Chotu release](https://huggingface.co/KingNish/Chotu-TTS-v0.3)
+mesm-tts (Apache-2.0) offers ten English voices: Heart (the default), Wren, Everly,
+Hadley, Miles and Trevor with US accents, and Bryony, Maeve, Edwin and Hugh with UK
+accents. All read with Paradee's US Misaki dictionaries and G2P, which they were
+trained on, so the Paradee bundle is required. Heart is the v4 model and runs in its
+own engine (`crates/reader-tts/vendor/pdn`); the others are ONNX models. A Chotu
+voice saved by an earlier version becomes the mesm-tts voice with the same accent and gender.
+Levels were matched to Paradee by integrated loudness over 60 book sentences. On one
+desktop, those sentences took Heart about 1/375 of their playing time, the ONNX
+voices about 1/100 and Paradee 1/40. Physical-device speed is unverified.
+[mesm-tts release](https://huggingface.co/mesmertech/mesm-tts)
 
-Paradee and Chotu read years ("1969" as "nineteen sixty nine"), decades
+Paradee and mesm-tts read years ("1969" as "nineteen sixty nine"), decades
 ("1990s") and dollar, pound and euro amounts ("$12.50", "$2.5 million") as
 words before synthesis.
 
 Paradee offers US English, UK English, Hindi, French, and Spanish across its
 eight speakers. Kale offers ten English speakers, with UK pronunciation for
-Amy and Jack. Precise word highlighting uses the separate English
-word-timing model available from Settings. Hindi, French, and Spanish use
-sentence highlighting. [Paradee release](https://huggingface.co/sahilmahendrakar/Paradee-8M-v1.3) ·
+Amy and Jack. Mesm-tts and Paradee highlight words in every language from the
+durations their own models predict, without a download. The other voices use the
+separate English word-timing model available from Settings. [Paradee release](https://huggingface.co/sahilmahendrakar/Paradee-8M-v1.3) ·
 [Kale Nano release](https://huggingface.co/KaleComputer/kale-tts-1-nano)
 
 Leokani is CC BY-NC 4.0 (noncommercial only).
+
+Other apps can open or share an EPUB to the reader. `OpenBookActivity` copies
+the file into private storage, then the reader imports it like a picked file.
 
 ```sh
 cd rust-mobile/apps/android
@@ -540,8 +564,9 @@ queue and TTS counts. Seeking and opening a search result use their normal
 startup path.
 
 Completed sentences can also survive an app restart in the app-private
-cache. The saved tier keeps up to 32 MiB, 256 entries and 2 MiB per
-entry. Its keys include the library book, installed voice and alignment files,
+cache. The saved tier keeps up to 256 MiB (about an hour and a half of
+speech as 16-bit PCM), less when storage is low, with at most 4,096 entries and
+2 MiB per entry. Its keys include the library book, installed voice and alignment files,
 generation speed, text and timing inputs. A reopened chapter can restore PCM
 and word intervals into the working cache after resolving the installed voice.
 When the working cache fills, preparation can keep going for upcoming sentences
@@ -549,6 +574,31 @@ whose completed audio fits the saved cache. The track counts that audio as
 prepared earlier until it enters the working cache.
 Successful book removal clears its saved speech. Missing or damaged records
 fall back to synthesis.
+
+## Releases and updates
+
+`rust-mobile/VERSION` holds major.minor. Every push to `main` or
+`rust-mobile-port` that changes the app runs
+[the release workflow](../../../.github/workflows/android-release.yml): it runs
+the workspace tests, builds and signs the APK, and publishes
+`v<major>.<minor>.<run number>` with `narrator-<version>.apk`. The version code
+is `major * 10,000,000 + minor * 100,000 + build`. A local build has no build
+number, is named `<version>.0-dev`, and counts as older than any release.
+
+Android accepts an update only with the installed app's signature, so the
+workflow signs with the key of the existing installs, kept in the repository
+secrets `NARRATOR_KEYSTORE_BASE64`, `NARRATOR_KEYSTORE_PASSWORD` and
+`NARRATOR_KEY_ALIAS`. Losing that key means reinstalling the app and its library.
+
+The app looks for a newer release at launch and about every six hours on any
+connection. An interrupted download continues later, and is checked against the
+SHA-256 digest from GitHub. It installs a minute after the reader leaves the
+app, and only while nothing is playing. Android 12 and later replace the app
+without asking; older versions show **A new version is ready** in the library.
+Settings, Reading, **App updates** has the version, **Check now** and
+**Update automatically**. A `-dev` build never updates itself.
+
+## Packaging
 
 Native libraries use Android's legacy extracted packaging because the eSpeak
 frontend loads its library from `nativeLibraryDir`. This increases installed

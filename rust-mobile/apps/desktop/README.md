@@ -8,7 +8,7 @@ previous/next sentence controls across chapters, approximate 15-second skip cont
 updates as you type, pages through all matches and shows match context; selecting
 a result reveals it and starts playback. A CPAL
 native output stream plays successive sentences through the default audio
-device. Fresh profiles prefer Paradee when its local assets are available.
+device. Fresh profiles prefer mesm-tts, then Paradee, when their local assets are available.
 The application uses locally provisioned voice models.
 
 The most recently saved book also appears in **Continue Reading**. Open restores
@@ -24,6 +24,7 @@ library area. Unsupported or oversized covers use placeholders. See the
 
 Drop an EPUB from the file manager onto the library to open it through the same
 import path as **Open EPUB**. The drop path has been verified on Linux X11.
+`narrator-desktop BOOK.epub` opens a book at launch.
 
 Reader-only search, chapter and playback controls appear while a book is open;
 the library view keeps the import and library controls. A synthetic
@@ -103,8 +104,8 @@ the voice. Playback can also use them after the working chapter cache fills.
 Upcoming sentences can be saved even when the working cache has no room for
 them. The track counts those sentences as prepared earlier until they become
 live-ready.
-The disk cache is capped at 32 MiB and 256 records, with a 2 MiB limit per
-record. Changing the voice or relevant timing settings uses a separate entry.
+The disk cache is capped at 256 MiB and 4,096 records of 16-bit PCM, with a
+2 MiB limit per record. Changing the voice or relevant timing settings uses a separate entry.
 Removing a book clears its saved audio.
 
 When a single sentence exceeds the cache, its preview reads **Too large to
@@ -171,26 +172,32 @@ cargo +1.97.1 run --release
 For Phonon, set `NARRATOR_PHONON_MODEL` to the complete Phonon 31m checkpoint directory.
 `rust-mobile/scripts/download-phonon.sh` provisions a pinned checkpoint.
 
-Choose Paradee, Phonon, Leokani or Sky v3 with the **Voice** control in the reader. Changing
+Choose Mesm, Paradee, Phonon, Leokani or Sky v3 under **Voice** in the reader
+settings. Mesm and Paradee also offer the same **Speaker** choices as Android. Changing
 voices during a session restarts at the current sentence and preserves whether
 the session was playing or paused. Changing voices while stopped waits for Play.
-For Paradee, Leokani and Sky, **TTS** cycles generation speed through the Android presets from
+For Mesm, Paradee, Leokani and Sky, **TTS** cycles generation speed through the Android presets from
 0.9× to 1.5×, with 1.05× as the default; the setting is saved locally. Changing
 it during a session restarts the current sentence and regenerates its word
-timings. This controls speech generation, not playback speed. Phonon does not
-support this generation setting. A muted PipeWire smoke test covered a paused change and resume; the ALSA null
+timings. This controls speech generation, not playback speed. Phonon
+does not support this generation setting. A muted PipeWire smoke test covered a paused change and resume; the ALSA null
 output rejected native pause. See [the validation record](../../benchmarks/results/desktop-pipewire-pause/README.md).
 
 The selected voice is saved in the desktop data directory. The optional
 `NARRATOR_TTS_VOICE` launch setting overrides the saved choice without
-changing it. Supported values are `paradee`, `phonon`, `leokani` and `sky`.
-A fresh profile prefers Paradee 8M v1.3 when provisioned. Set
+changing it. Supported values are `mesm`, `paradee`, `phonon`, `leokani` and
+`sky`; a speaker can follow the first two, as in `mesm:hugh`.
+A fresh profile prefers mesm-tts Heart when provisioned. Set `NARRATOR_MESM_MODEL`
+to the directory prepared by `rust-mobile/scripts/download-mesm.sh`, or place it
+beside the Phonon directory as `mesm-tts`. It also needs the Paradee
+directory for its pronunciation files. Set
 `NARRATOR_PARADEE_MODEL` to the directory prepared by
 `rust-mobile/assets/android/download-paradee.sh`, or place it beside the
 Phonon directory as `paradee-8m-v1.3`. Paradee uses the same English voice and
-pronunciation files as Android. Precise timing uses `NARRATOR_ALIGNMENT_MODEL`
-or the `wav2vec2-ctc` directory beside the Paradee directory. Without Paradee,
-a fresh profile selects provisioned Sky v3 or Phonon. Set
+pronunciation files as Android. Mesm and Paradee time words from their own
+models. Precise timing for Phonon and Sky uses `NARRATOR_ALIGNMENT_MODEL`
+or the `wav2vec2-ctc` directory beside the Paradee directory. Without mesm-tts or
+Paradee, a fresh profile selects provisioned Sky v3 or Phonon. Set
 `NARRATOR_SKY_MODEL` to the Sky v3 directory
 containing `config.json`, `symbols.json` and the `onnx` models, and provision
 the eSpeak bundle described below. To use Leokani, set

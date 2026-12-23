@@ -9,12 +9,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(target_os = "android")]
-use std::sync::{Mutex, MutexGuard};
+use std::{collections::{HashSet, VecDeque}, ffi::OsString, sync::Mutex, time::SystemTime};
 
-const MAX_BYTES: u64 = 32 * 1024 * 1024;
+#[cfg(target_os = "android")]
+use std::sync::MutexGuard;
+
+/// About an hour and a half of speech.
+const MAX_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_ENTRY: u64 = 2 * 1024 * 1024;
-pub(super) const MAX_ENTRIES: usize = 256;
+pub(super) const MAX_ENTRIES: usize = 4096;
 const MAX_METADATA: usize = 128 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -43,6 +46,43 @@ pub struct Sentence<M = Metadata> {
     pub metadata: M,
 }
 
+/// What the directory holds, oldest first, so that saving a sentence does not
+/// examine every earlier one. Any other change to the directory moves its
+/// modification time, and the list is then read again.
+struct Listing {
+    directory: PathBuf,
+    stamp: Option<SystemTime>,
+    entries: VecDeque<(PathBuf, u64)>,
+    used: u64,
+}
+
+static LISTING: Mutex<Option<Listing>> = Mutex::new(None);
+
+impl Listing {
+    fn read(directory: &Path) -> io::Result<Self> {
+        let stamp = modified(directory);
+        let mut found = Vec::new();
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            if !speech_file(&entry) { continue; }
+            // Android can clear the cache at any time.
+            let Ok(metadata) = entry.metadata() else { continue; };
+            found.push((metadata.modified().ok(), entry.path(), metadata.len()));
+        }
+        found.sort_unstable();
+        Ok(Self { directory: directory.into(), stamp, used: found.iter().map(|entry| entry.2).sum(),
+            entries: found.into_iter().map(|(_, path, len)| (path, len)).collect() })
+    }
+
+    fn remove(&mut self, path: &Path) {
+        if let Some(at) = self.entries.iter().position(|entry| entry.0 == path) {
+            self.used -= self.entries.remove(at).map_or(0, |entry| entry.1);
+        }
+    }
+}
+
+fn modified(directory: &Path) -> Option<SystemTime> { fs::metadata(directory).ok()?.modified().ok() }
+
 #[derive(Clone)]
 pub struct Store<M = Metadata> {
     directory: PathBuf,
@@ -56,7 +96,7 @@ pub fn valid_book_id(book: &str) -> bool {
 
 impl<M: DeserializeOwned + Serialize> Store<M> {
     pub fn new(cache: &Path, available: usize) -> Self {
-        Self { directory: cache.join("prepared-speech-v1"), budget: MAX_BYTES.min(available as u64 / 2), format: PhantomData }
+        Self { directory: cache.join("prepared-speech-v2"), budget: MAX_BYTES.min(available as u64 / 2), format: PhantomData }
     }
 
     fn path(&self, book: &str, key: &[u8; 32]) -> Option<PathBuf> {
@@ -69,13 +109,14 @@ impl<M: DeserializeOwned + Serialize> Store<M> {
         Some(self.directory.join(format!("{book}-{hash}.pcm")))
     }
 
-    pub fn directory_stamp(&self) -> Option<std::time::SystemTime> {
-        fs::metadata(&self.directory).ok()?.modified().ok()
-    }
+    pub fn directory_stamp(&self) -> Option<SystemTime> { modified(&self.directory) }
 
-    pub fn has_record(&self, book: &str, key: &[u8; 32]) -> bool {
-        self.path(book, key).and_then(|path| fs::metadata(path).ok())
-            .is_some_and(|metadata| metadata.is_file() && (40..=MAX_ENTRY).contains(&metadata.len()))
+    /// Which of a book's records are saved. One listing serves them all.
+    pub fn saved(&self, book: &str) -> impl Fn(&[u8; 32]) -> bool + use<'_, M> {
+        let names: HashSet<OsString> = fs::read_dir(&self.directory).into_iter().flatten().flatten()
+            .map(|entry| entry.file_name()).filter(|name| name.to_str().is_some_and(|name| name.starts_with(book))).collect();
+        let book = book.to_owned();
+        move |key| self.path(&book, key).is_some_and(|path| path.file_name().is_some_and(|name| names.contains(name)))
     }
 
     pub fn read(&self, book: &str, key: &[u8; 32]) -> Option<Sentence<M>> {
@@ -91,10 +132,10 @@ impl<M: DeserializeOwned + Serialize> Store<M> {
         let length = u32::from_le_bytes(length.try_into().ok()?) as usize;
         if length > MAX_METADATA { return None; }
         let (metadata, pcm) = payload.split_at_checked(length)?;
-        if pcm.is_empty() || pcm.len() % 4 != 0 { return None; }
+        if pcm.is_empty() || pcm.len() % 2 != 0 { return None; }
         Some(Sentence {
             metadata: serde_json::from_slice(metadata).ok()?,
-            pcm: pcm.chunks_exact(4).map(|sample| f32::from_le_bytes(sample.try_into().unwrap())).collect(),
+            pcm: pcm.chunks_exact(2).map(|sample| f32::from(i16::from_le_bytes([sample[0], sample[1]])) / 32_768.).collect(),
         })
     }
 
@@ -116,13 +157,14 @@ impl<M: DeserializeOwned + Serialize> Store<M> {
         let Some(path) = self.path(book, key) else { return Ok(false); };
         let metadata = serde_json::to_vec(&sentence.metadata).map_err(io::Error::other)?;
         if metadata.len() > MAX_METADATA || sentence.pcm.is_empty() { return Ok(false); }
-        let Some(pcm_bytes) = sentence.pcm.len().checked_mul(4) else { return Ok(false); };
+        let Some(pcm_bytes) = sentence.pcm.len().checked_mul(2) else { return Ok(false); };
         let bytes = (36 + metadata.len()) as u64 + pcm_bytes as u64;
         if bytes > MAX_ENTRY || bytes > self.budget { return Ok(false); }
         let mut payload = Vec::with_capacity(bytes as usize - 32);
         payload.extend_from_slice(&(metadata.len() as u32).to_le_bytes());
         payload.extend_from_slice(&metadata);
-        for sample in sentence.pcm { payload.extend_from_slice(&sample.to_le_bytes()); }
+        // Sixteen bits are as many as the voices need, in half the space.
+        for sample in sentence.pcm { payload.extend_from_slice(&((sample * 32_768.).round() as i16).to_le_bytes()); }
         let mut hash = Sha256::new();
         hash.update(key);
         hash.update(&payload);
@@ -130,24 +172,28 @@ impl<M: DeserializeOwned + Serialize> Store<M> {
         fs::create_dir_all(&self.directory)?;
         let _writer = self.lock_writer()?;
         if !keep() { return Ok(false); }
-        let mut entries = Vec::new();
-        let mut used = 0u64;
-        for entry in fs::read_dir(&self.directory)? {
-            let entry = entry?;
-            if entry.path() == path || !speech_file(&entry) { continue; }
-            let metadata = entry.metadata()?;
-            used = used.saturating_add(metadata.len());
-            entries.push((metadata.modified().ok(), metadata.len(), entry.path()));
+        let mut listing = LISTING.lock().map_err(|_| io::Error::other("prepared speech list poisoned"))?;
+        let stamp = self.directory_stamp();
+        let mut saved = match listing.take().filter(|saved| stamp.is_some() && saved.directory == self.directory && saved.stamp == stamp) {
+            Some(saved) => saved,
+            None => {
+                // Speech saved by an earlier version cannot be read any more.
+                let _ = fs::remove_dir_all(self.directory.with_file_name("prepared-speech-v1"));
+                Listing::read(&self.directory)?
+            }
+        };
+        let replaced = saved.entries.iter().find(|entry| entry.0 == path).map(|entry| entry.1);
+        if !evict && (saved.used - replaced.unwrap_or(0) > self.budget - bytes
+            || saved.entries.len() - usize::from(replaced.is_some()) >= MAX_ENTRIES) {
+            *listing = Some(saved);
+            return Ok(false);
         }
-        let mut count = entries.len();
-        if used > self.budget - bytes || count >= MAX_ENTRIES {
-            if !evict { return Ok(false); }
-            entries.sort_unstable();
-            for (_, len, old) in entries {
-                if used <= self.budget - bytes && count < MAX_ENTRIES { break; }
-                fs::remove_file(old)?;
-                used = used.saturating_sub(len);
-                count -= 1;
+        saved.remove(&path);
+        while saved.used > self.budget - bytes || saved.entries.len() >= MAX_ENTRIES {
+            let Some((old, len)) = saved.entries.pop_front() else { break; };
+            match fs::remove_file(old) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => saved.used -= len,
             }
         }
         let pending = self.directory.join("pending.tmp");
@@ -156,15 +202,21 @@ impl<M: DeserializeOwned + Serialize> Store<M> {
             file.write_all(&hash.finalize())?;
             file.write_all(&payload)?;
             drop(file);
-            fs::rename(&pending, path)
+            fs::rename(&pending, &path)
         })();
-        if result.is_err() { let _ = fs::remove_file(pending); }
+        if result.is_err() { let _ = fs::remove_file(pending); } else {
+            saved.entries.push_back((path, bytes));
+            saved.used += bytes;
+            saved.stamp = self.directory_stamp();
+            *listing = Some(saved);
+        }
         result.map(|()| true)
     }
 
     pub fn remove_book(&self, book: &str) {
         if !valid_book_id(book) { return; }
         let Ok(_writer) = self.lock_writer() else { return; };
+        if let Ok(mut listing) = LISTING.lock() { *listing = None; }
         let _ = fs::remove_file(self.directory.join("pending.tmp"));
         let Ok(entries) = fs::read_dir(&self.directory) else { return; };
         let prefix = format!("{book}-");
@@ -231,8 +283,8 @@ mod tests {
         let reopened: Store = Store::new(&dir.0, 64 * 1024);
         let restored = reopened.read(&book, &key).unwrap();
         assert_eq!(restored.metadata, timed().metadata);
-        assert_eq!(restored.pcm.iter().map(|sample| sample.to_bits()).collect::<Vec<_>>(),
-            timed().pcm.iter().map(|sample| sample.to_bits()).collect::<Vec<_>>());
+        assert_eq!(restored.pcm.len(), timed().pcm.len());
+        assert!(restored.pcm.iter().zip(timed().pcm).all(|(saved, sample)| (saved - sample).abs() <= 0.5 / 32_768.));
         assert!(reopened.read(&book, &[8; 32]).is_none());
         let path = reopened.path(&book, &key).unwrap();
         let mut bytes = fs::read(&path).unwrap();
@@ -259,6 +311,30 @@ mod tests {
         assert!(store.read(&book, &[4; 32]).is_none());
         assert!(store.read(&book, &[6; 32]).is_none());
         assert!(store.read(&other, &[5; 32]).is_some());
+    }
+
+    #[test]
+    fn a_full_store_drops_the_oldest_and_notices_a_cache_cleared_by_the_system() {
+        let dir = Fixture::new();
+        let book = "a".repeat(64);
+        let old = dir.0.join("prepared-speech-v1");
+        fs::create_dir(&old).unwrap();
+        fs::write(old.join("stale.pcm"), [0; 64]).unwrap();
+        let store: Store = Store::new(&dir.0, 2_000);
+        for n in 0..40 { assert!(store.write(&book, &[n; 32], timed(), || true).unwrap()); }
+        assert!(!old.exists());
+        let kept = |store: &Store| { let saved = store.saved(&book); (0..=60).filter(|n| saved(&[*n; 32])).collect::<Vec<u8>>() };
+        let before = kept(&store);
+        assert_eq!(before, (40 - before.len() as u8..40).collect::<Vec<_>>());
+        assert!(before.len() > 2);
+        let size = fs::metadata(store.path(&book, &[39; 32]).unwrap()).unwrap().len();
+        assert_eq!(before.len() as u64, 1_000 / size);
+        // Saving a sentence again replaces it without dropping another.
+        assert!(store.write_without_eviction(&book, &[39; 32], timed(), || true).unwrap());
+        assert_eq!(kept(&store), before);
+        fs::remove_dir_all(&store.directory).unwrap();
+        for n in 50..52 { assert!(store.write(&book, &[n; 32], timed(), || true).unwrap()); }
+        assert_eq!(kept(&store), [50, 51]);
     }
 
     #[test]

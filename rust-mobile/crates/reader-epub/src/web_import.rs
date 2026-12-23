@@ -50,7 +50,9 @@ pub fn import_web_book_json(input: &str) -> Result<Book, String> {
         .iter()
         .map(chapter)
         .collect::<Result<Vec<_>, _>>()?;
+    let navigation = crate::navigation::Navigation::new(&chapters, &[], &[], "");
     Ok(Book {
+        navigation,
         id: required(&v, "id")?.into(),
         title: string(&v, "title").unwrap_or("Unknown Title").into(),
         author: string(&v, "author").unwrap_or("Unknown Author").into(),
@@ -131,6 +133,12 @@ fn chapter(v: &Value) -> Result<Chapter, String> {
             })
             .transpose()?
             .unwrap_or_default();
+        // An export keeps no markup, so only plain text can show what to skip.
+        let (marks, mut silent) = crate::notes::plain_text(&text, Vec::new());
+        let mut formatting: Vec<FormattingSpan> = formatting;
+        formatting.extend(marks.iter().map(|mark| FormattingSpan { start_index: mark.range.start, end_index: mark.range.end, kind: crate::notes::MARKER.into() }));
+        silent.extend(marks.into_iter().map(|mark| mark.range));
+        let spoken = crate::notes::narration(&text, &silent);
         sentences.push(Sentence {
             id: required(s, "id")?.into(),
             chapter_id: string(s, "chapterId").unwrap_or(&id).into(),
@@ -151,6 +159,7 @@ fn chapter(v: &Value) -> Result<Chapter, String> {
                 .get("isBlockEnd")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            spoken,
         });
     }
     let images = v

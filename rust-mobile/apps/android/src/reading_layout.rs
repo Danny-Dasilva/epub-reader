@@ -19,6 +19,8 @@ pub enum Row<'a> {
         formatting: Vec<FormatRange>,
         kind: Option<String>,
         level: Option<u8>,
+        /// Columns of space before a line of preformatted text.
+        indent: usize,
     },
     Image(&'a ChapterImage),
 }
@@ -30,6 +32,14 @@ pub fn merge_chapter_heading(chapter: &Chapter, rows: &[Row<'_>]) -> bool {
     first_title_is_duplicate(chapter)
         && matches!(rows.first(), Some(Row::Text { text, kind, .. })
             if kind.as_deref() == Some("heading") && text == &chapter.title)
+}
+
+/// Whether the chapter needs its name drawn above it. Its own first lines
+/// often show the same heading, or are what an unnamed page is named after.
+pub fn shows_own_name(chapter: &Chapter, name: &str) -> bool {
+    let opening = name.trim_end_matches('…');
+    first_title_is_duplicate(chapter) && (reader_epub::speech_cursor::title_heading(chapter).is_some()
+        || chapter.sentences.get(1).is_some_and(|sentence| sentence.text.starts_with(opening)))
 }
 
 /// Opening a chapter from its start must show leading images as well as its
@@ -107,6 +117,58 @@ pub fn sentence_ranges(chapter: &Chapter, rows: &[Row<'_>]) -> Vec<Vec<(Range<us
     result
 }
 
+/// What a tap on part of a row's text does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum Tap { Sentence(usize), Note(usize) }
+
+/// Split a row's sentences around their note markers. A raised digit is far
+/// smaller than a fingertip, so its target takes in its neighbours. `notes` are
+/// in reading order, as positions in the row and what identifies each one.
+#[allow(dead_code)]
+pub fn tap_targets(text: &str, sentences: &[(Range<usize>, usize)], notes: &[(Range<usize>, usize)]) -> Vec<(Range<usize>, Tap)> {
+    let mut targets: Vec<(Range<usize>, Tap)> = Vec::with_capacity(sentences.len() + notes.len() * 2);
+    let mut reached = 0;
+    for (index, (range, note)) in notes.iter().enumerate() {
+        let start = text[..range.start].char_indices().rev().take(2).last().map_or(range.start, |(at, _)| at).max(reached);
+        let limit = notes.get(index + 1).map_or(text.len(), |(next, _)| next.start);
+        let end = text[range.end..].chars().next().map_or(range.end, |c| range.end + c.len_utf8()).min(limit);
+        targets.push((start..end, Tap::Note(*note)));
+        reached = end;
+    }
+    let marked = targets.len();
+    let mut next = 0;
+    for (range, sentence) in sentences {
+        let mut from = range.start;
+        while next < marked && targets[next].0.end <= from { next += 1; }
+        for at in next..marked {
+            let note = targets[at].0.clone();
+            if note.start >= range.end { break; }
+            if from < note.start { targets.push((from..note.start, Tap::Sentence(*sentence))); }
+            from = from.max(note.end);
+        }
+        if from < range.end { targets.push((from..range.end, Tap::Sentence(*sentence))); }
+    }
+    targets
+}
+
+/// Room to leave before an indented line, in points. Deep nesting must still
+/// leave most of a narrow screen for the text.
+pub fn indent_width(columns: usize, text_size: f32) -> f32 {
+    (columns as f32 * text_size * 0.5).min(120.)
+}
+
+/// The kind of a row that continues in the next one, without a paragraph's gap.
+pub const LINE: &str = "line";
+
+/// Whether a block that is not read aloud is a line of a listing, table or
+/// index, rather than a paragraph of prose such as a note.
+pub fn is_line(text: &str, formatting: &[FormatRange], kind: Option<&str>) -> bool {
+    kind == Some("paragraph") && text.len() <= 160
+        && formatting.iter().any(|format| format.kind == "quiet" && format.range == (0..text.len()))
+        && (text.contains(" · ") || !text.ends_with(['.', '?', '!', '”', '"', ')']))
+}
+
 pub fn rows(chapter: &Chapter) -> Vec<Row<'_>> {
     let mut blocks = Vec::new();
     let mut text = String::new();
@@ -114,6 +176,8 @@ pub fn rows(chapter: &Chapter) -> Vec<Row<'_>> {
     let mut kind = None;
     let mut level = None;
     let mut block_start = 0;
+    let indent = std::cell::Cell::new(0);
+    let continues = std::cell::Cell::new(false);
     let mut global = 0;
     let hide_title = first_title_is_duplicate(chapter);
     // Images need not be stored in sentence order. Sort references stably so
@@ -131,12 +195,19 @@ pub fn rows(chapter: &Chapter) -> Vec<Row<'_>> {
                  level: &mut Option<u8>,
                  start| {
         if !text.is_empty() {
+            let line = is_line(text, formats, kind.as_deref());
+            if line || continues.get() {
+                if let Some(Row::Text { text, formatting, kind, .. }) = blocks.last_mut() {
+                    if continues.get() || is_line(text, formatting, kind.as_deref()) { *kind = Some(LINE.into()); }
+                }
+            }
             blocks.push(Row::Text {
                 text: std::mem::take(text),
                 global_start: start,
                 formatting: std::mem::take(formats),
                 kind: kind.take(),
                 level: level.take(),
+                indent: indent.take(),
             });
         }
     };
@@ -158,6 +229,8 @@ pub fn rows(chapter: &Chapter) -> Vec<Row<'_>> {
         }
         if text.is_empty() {
             block_start = global;
+            indent.set(chapter.indent(sentence));
+            continues.set(chapter.continues_lines(sentence));
             kind = sentence.block_type.clone();
             level = sentence.block_level;
         } else {
@@ -165,6 +238,9 @@ pub fn rows(chapter: &Chapter) -> Vec<Row<'_>> {
         }
         let relative = text.len();
         text.push_str(&sentence.text);
+        if sentence.is_silent() && !sentence.text.is_empty() {
+            formats.push(FormatRange { range: relative..text.len(), kind: "quiet".into() });
+        }
         for f in &sentence.formatting {
             if f.start_index < f.end_index
                 && f.end_index <= sentence.text.len()
@@ -193,12 +269,37 @@ pub fn rows(chapter: &Chapter) -> Vec<Row<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lines_that_are_not_read_aloud_close_up() {
+        let quiet = |text: &str| Sentence { spoken: Some(String::new()), ..sentence(text, "paragraph", None, true, true) };
+        let chapter = Chapter { id: "ch".into(), href: "ch.xhtml".into(), title: "Other".into(), sentences: vec![sentence("The table lists scores.", "paragraph", None, true, true), quiet("Name · Score"), quiet("Alice · 42"),
+            sentence("After.", "paragraph", None, true, true), quiet("A note in full."), quiet("Another note.")],
+            content: String::new(), plain_text: String::new(), images: vec![], linear: true };
+        let kinds: Vec<_> = rows(&chapter).into_iter().filter_map(|row| match row { Row::Text { kind, .. } => kind, _ => None }).collect();
+        assert_eq!(kinds, ["paragraph", "line", "paragraph", "paragraph", "paragraph", "paragraph"]);
+    }
+
+    #[test]
+    fn note_markers_get_a_target_of_their_own() {
+        use Tap::{Note, Sentence};
+        let text = "One two¹ three.² Four.";
+        let at = |part: &str| { let start = text.find(part).unwrap(); start..start + part.len() };
+        let sentences = [(0..at("²").end, 3), (at("Four."), 4)];
+        let targets = tap_targets(text, &sentences, &[(at("¹"), 7), (at("²"), 8)]);
+        let named: Vec<_> = targets.iter().map(|(range, tap)| (&text[range.clone()], *tap)).collect();
+        assert_eq!(named, [("wo¹ ", Note(7)), ("e.² ", Note(8)), ("One t", Sentence(3)), ("three"[..4].into(), Sentence(3)), ("Four.", Sentence(4))]);
+        // Neighbouring markers keep their own targets, and none reaches past the row.
+        let text = "¹²";
+        assert_eq!(tap_targets(text, &[(0..4, 0)], &[(0..2, 1), (2..4, 2)]), [(0..2, Note(1)), (2..4, Note(2))]);
+        assert_eq!(tap_targets("Plain.", &[(0..6, 5)], &[]), [(0..6, Sentence(5))]);
+    }
     use reader_epub::Sentence;
 
     fn sentence(text: &str, kind: &str, level: Option<u8>, start: bool, end: bool) -> Sentence {
         Sentence { id: text.into(), chapter_id: "ch".into(), text: text.into(), start_index: 0,
             end_index: text.len(), formatting: vec![], block_type: Some(kind.into()),
-            block_level: level, is_block_start: start, is_block_end: end }
+            block_level: level, is_block_start: start, is_block_end: end , spoken: None}
     }
 
     #[test]

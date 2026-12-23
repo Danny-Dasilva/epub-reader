@@ -1,5 +1,8 @@
 //! Host integration coverage for the states shown by the chapter timeline.
 //! Run directly with `rustc --edition=2021 --test` (no Android SDK required).
+#[allow(dead_code)]
+#[path = "../src/app_update.rs"]
+mod app_update;
 #[path = "../src/chapter_preload.rs"]
 mod chapter_preload;
 #[path = "../src/pace_estimate.rs"]

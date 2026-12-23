@@ -31,6 +31,11 @@ pub fn position_percent_tenths(before: usize, total: usize) -> Option<u32> {
     percent_tenths(before, total).map(|value| if before < total { value.min(999) } else { value })
 }
 
+/// The complement of the displayed position, so both always add up to 100%.
+pub fn percent_left(before: usize, total: usize) -> Option<u32> {
+    position_percent(before, total).map(|value| 100 - value)
+}
+
 /// Narration skips later supplementary chapters, while the displayed book
 /// position includes them. Only call the whole book complete at its exact
 /// final position, not merely because the spoken cursor has no more work or
@@ -83,6 +88,17 @@ pub fn chapter_end_during_hold(paused: bool, waiting: bool, sentence: usize, tot
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn percent_left_complements_the_position_and_reaches_zero_only_at_the_end() {
+        assert_eq!(percent_left(0, 139), Some(100));
+        assert_eq!(percent_left(2, 139), Some(99));
+        assert_eq!(percent_left(138, 139), Some(1));
+        assert_eq!(percent_left(139, 139), Some(0));
+        assert_eq!(percent_left(0, 0), None);
+        for before in 0..=48 {
+            assert_eq!(percent_left(before, 48).unwrap() + position_percent(before, 48).unwrap(), 100);
+        }
+    }
     #[test]
     fn failed_sentence_position_requires_a_confirmed_complete_prior_segment() {
         let last = Some((0, 1, 40, 100));

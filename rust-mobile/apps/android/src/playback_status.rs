@@ -108,6 +108,14 @@ impl PreparationWait {
     }
 }
 
+/// Labels that only repeat what the transport button and position already
+/// show. Loading, warnings and errors are never in this list.
+pub fn shown_by_transport(status: &str) -> Option<&'static str> {
+    ["Playing.", "Paused.", "Playback stopped.",
+        "Chapter selected. Press Play to begin.", "Sentence selected. Press Play to begin."]
+        .into_iter().find(|label| *label == status)
+}
+
 pub fn started_status(
     status: &str,
     paused: bool,
@@ -228,6 +236,15 @@ mod tests {
         assert_eq!(transport_action(false, false, true), ("Cancel", "Cancel playback startup"));
         assert_eq!(transport_action(true, false, true), ("Pause", "Pause playback"));
         assert_eq!(transport_action(true, true, false), ("Resume", "Resume playback"));
+    }
+
+    #[test]
+    fn only_labels_the_transport_repeats_are_left_out() {
+        use super::shown_by_transport;
+        assert_eq!(shown_by_transport("Paused."), Some("Paused."));
+        for status in ["Loading voice…", "Playback finished.", "A sentence could not be spoken.", super::NO_VOICE_INSTALLED, ""] {
+            assert_eq!(shown_by_transport(status), None);
+        }
     }
 
     #[test]

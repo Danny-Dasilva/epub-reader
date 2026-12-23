@@ -1329,10 +1329,13 @@ name = "reader-tts"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "cc",
  "flate2",
  "libloading 0.9.0",
  "ort",
  "ptts",
+ "reader-align",
+ "reader-epub",
  "rquickjs",
  "rustfft",
  "serde",

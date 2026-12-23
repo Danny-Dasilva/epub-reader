@@ -19,13 +19,7 @@ pub fn initial(
 }
 
 pub fn save(path: &Path, voice: VoiceChoice) -> Result<(), String> {
-    let name = match voice {
-        VoiceChoice::Phonon => "phonon",
-        VoiceChoice::Leokani => "leokani",
-        VoiceChoice::Sky => "sky",
-        VoiceChoice::Paradee => "paradee",
-    };
-    crate::volume_settings::save_json(path, &serde_json::json!({ "voice": name }))
+    crate::volume_settings::save_json(path, &serde_json::json!({ "voice": voice.setting() }))
 }
 
 pub fn flush_on_close(path: &Path, voice: VoiceChoice, order: &(Mutex<()>, AtomicU64)) -> Result<(), String> {
@@ -44,17 +38,21 @@ mod tests {
         save(&path, VoiceChoice::Leokani).unwrap();
         assert_eq!(load(&path), Some(VoiceChoice::Leokani));
         assert_eq!(initial(None, load(&path), || panic!("saved choice takes precedence")), Ok(VoiceChoice::Leokani));
-        assert_eq!(initial(Some("phonon"), load(&path), || VoiceChoice::Paradee), Ok(VoiceChoice::Phonon));
-        save(&path, VoiceChoice::Paradee).unwrap();
-        assert_eq!(load(&path), Some(VoiceChoice::Paradee));
-        assert!(initial(Some("invalid"), load(&path), || VoiceChoice::Paradee).is_err());
+        assert_eq!(initial(Some("phonon"), load(&path), || VoiceChoice::PARADEE), Ok(VoiceChoice::Phonon));
+        save(&path, VoiceChoice::PARADEE).unwrap();
+        assert_eq!(load(&path), Some(VoiceChoice::PARADEE));
+        for voice in VoiceChoice::ALL.into_iter().flat_map(|voice| voice.speakers()) {
+            save(&path, voice).unwrap();
+            assert_eq!(load(&path), Some(voice));
+        }
+        assert!(initial(Some("invalid"), load(&path), || VoiceChoice::PARADEE).is_err());
         fs::write(&path, b"{\"voice\":\"unknown\"}").unwrap();
         assert_eq!(load(&path), None);
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn fresh_profiles_use_the_provisioned_voice() {
-        assert_eq!(initial(None, None, || VoiceChoice::Paradee), Ok(VoiceChoice::Paradee));
+        assert_eq!(initial(None, None, || VoiceChoice::PARADEE), Ok(VoiceChoice::PARADEE));
         assert_eq!(initial(None, None, || VoiceChoice::Sky), Ok(VoiceChoice::Sky));
         assert_eq!(initial(None, None, || VoiceChoice::Phonon), Ok(VoiceChoice::Phonon));
     }

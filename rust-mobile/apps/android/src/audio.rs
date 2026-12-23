@@ -127,15 +127,16 @@ struct SkyEngine { tts: reader_tts::sky_v3::SkyV3, frontend: reader_tts::espeak:
 enum WaveformEngine {
     Paradee(reader_tts::Paradee),
     Kale(reader_tts::kale::Kale),
-    Chotu(reader_tts::chotu::Chotu),
+    Mesm(Box<reader_tts::mesm::Mesm>),
 }
 impl WaveformEngine {
-    fn synthesize(&mut self, text: &str, speed: f32) -> Result<Vec<f32>, String> {
+    /// Kale reports no word timings; the others time their own words.
+    fn synthesize(&mut self, text: &str, speed: f32) -> Result<reader_tts::model_timing::SpokenAudio, String> {
         match self {
             Self::Paradee(engine) => engine.synthesize(text, speed),
-            Self::Kale(engine) => engine.synthesize(text, speed),
-            // Chotu has no speed input; playback speed still applies on output.
-            Self::Chotu(engine) => engine.synthesize(text),
+            Self::Kale(engine) => engine.synthesize(text, speed)
+                .map(|pcm| reader_tts::model_timing::SpokenAudio { pcm, words: Vec::new() }),
+            Self::Mesm(engine) => engine.synthesize(text, speed),
         }.map_err(|error| error.to_string())
     }
 }
@@ -184,6 +185,27 @@ pub struct TimedWord {
     pub end: u64,
     pub source: Range<usize>,
     pub timing_source: crate::highlight_transition::TimingSource,
+}
+/// Convert model-reported timings to the chapter's source positions. `start` is
+/// where the accompanying PCM begins within the sentence.
+fn model_words(words: &[reader_tts::leokani::WordTiming], chapter: usize, source_offset: usize, start: usize) -> Vec<TimedWord> {
+    words.iter().map(|word| TimedWord {
+        chapter,
+        start: word.samples.start.saturating_sub(start) as u64,
+        end: word.samples.end.saturating_sub(start) as u64,
+        source: source_offset + word.source_bytes.start..source_offset + word.source_bytes.end,
+        timing_source: crate::highlight_transition::TimingSource::Model,
+    }).collect()
+}
+/// The words a CTC aligner should find in a waveform voice's PCM.
+fn alignment_transcript(waveform: bool, text: &str) -> Result<Vec<reader_align::SpokenWord>, String> {
+    let words = reader_tts::transcript::normalize_with_source_ranges(text);
+    // The waveform frontends read symbols and number forms that the general
+    // transcript rejects.
+    let words = if waveform {
+        words.or_else(|_| reader_tts::paradee::spoken_words(text).map_err(|error| error.to_string()))
+    } else { words };
+    Ok(words?.into_iter().map(|word| reader_align::SpokenWord { spoken: word.spoken, source: word.source }).collect())
 }
 #[cfg(all(feature = "reader-sentence-cache", any(not(feature = "benchmark"), feature = "benchmark-sentence-cache")))]
 #[derive(Clone, Debug)]
@@ -386,7 +408,8 @@ impl PreparedDisk {
         };
         // Metadata probes run off the UI thread without blocking the writer
         // or producer from registering newly verified speech.
-        records.retain(|record| self.files.has_record(&self.book_id, &record.digest));
+        let saved = self.files.saved(&self.book_id);
+        records.retain(|record| saved(&record.digest));
         let mut observed = self.observed.0.lock().ok()?;
         if observed.revision == revision {
             observed.present = Arc::new(records.iter().cloned().collect());
@@ -435,7 +458,9 @@ impl PreparedDisk {
         }
         hash.update(format!("{input}\0{}\0{}\0{rate}\0{offset}\0", key.chapter, key.sentence));
         if key.voice.voice.paradee_speaker().is_some() {
-            hash.update(b"paradee-pcm-v2\0");
+            hash.update(b"paradee-pcm-v3\0");
+        } else if matches!(key.voice.voice, Voice::Mesm(_)) {
+            hash.update(b"mesm-pcm-v1\0");
         }
         hash.update(text.as_bytes());
         hash.finalize().into()
@@ -559,7 +584,10 @@ fn valid_cached_audio(key: &SentenceCacheKey, pcm: &[f32], words: &[TimedWord], 
     let unaligned = match &key.input {
         SentenceCacheInput::Phonon { aligner } => aligner.is_none(),
         SentenceCacheInput::Waveform { aligner, .. } => {
-            aligner.is_none() || reader_tts::paradee::is_nonverbal(sentence)
+            // Model-timed voices have words without an aligner, except where
+            // the sentence contains nothing they can pronounce.
+            aligner.is_none() && (words.is_empty() || !key.voice.voice.model_word_timing())
+                || reader_tts::paradee::is_nonverbal(sentence)
         }
         #[cfg(feature = "experimental-sky")]
         SentenceCacheInput::Sky { aligner, .. } => aligner.is_none() || rejected_sky,
@@ -721,10 +749,11 @@ pub fn session_uses_phonon(timeline: &Timeline) -> bool {
         .unwrap_or(false)
 }
 
-/// Leokani supplies its own word timing, independent of the alignment setting.
+/// Whether the session's voice times its own words, independent of the
+/// alignment setting.
 #[cfg(all(feature = "reader-sentence-cache", any(not(feature = "benchmark"), feature = "benchmark-sentence-cache")))]
-pub fn session_uses_leokani(timeline: &Timeline) -> bool {
-    timeline.try_lock().ok().and_then(|state| state.cache_voice.as_ref().map(|voice| voice.voice == Voice::Leokani))
+pub fn session_times_own_words(timeline: &Timeline) -> bool {
+    timeline.try_lock().ok().and_then(|state| state.cache_voice.as_ref().map(|voice| voice.voice.model_word_timing()))
         .unwrap_or(false)
 }
 
@@ -1662,7 +1691,7 @@ pub enum Voice {
     Paradee,
     ParadeeSpeaker(reader_tts::paradee::Speaker),
     Kale(reader_tts::kale::Speaker),
-    Chotu(reader_tts::chotu::Speaker),
+    Mesm(reader_tts::mesm::Speaker),
     #[cfg(feature = "experimental-sky")]
     Sky,
 }
@@ -1681,24 +1710,26 @@ impl Voice {
     }
 
     fn is_waveform(self) -> bool {
-        self.paradee_speaker().is_some() || matches!(self, Self::Kale(_) | Self::Chotu(_))
+        self.paradee_speaker().is_some() || matches!(self, Self::Kale(_) | Self::Mesm(_))
     }
 
     /// Voices whose speech does not depend on the generation-speed setting.
     pub fn fixed_generation_speed(self) -> bool {
-        matches!(self, Self::Phonon | Self::Chotu(_))
+        matches!(self, Self::Phonon)
     }
 
-    pub fn english_word_timing(self) -> bool {
-        self.paradee_speaker().is_none_or(reader_tts::paradee::Speaker::english)
+    /// Voices that place words from the durations their model predicts. They
+    /// never need the word-timing model or its setting.
+    pub fn model_word_timing(self) -> bool {
+        self == Self::Leokani || matches!(self, Self::Mesm(_)) || self.paradee_speaker().is_some()
     }
 
     fn forced_alignment(self) -> bool {
         match self {
-            Self::Phonon | Self::Kale(_) | Self::Chotu(_) => true,
+            Self::Phonon | Self::Kale(_) => true,
             #[cfg(feature = "experimental-sky")]
             Self::Sky => true,
-            _ => self.paradee_speaker().is_some_and(reader_tts::paradee::Speaker::english),
+            _ => false,
         }
     }
 
@@ -1707,13 +1738,13 @@ impl Voice {
             "phonon" => Self::Phonon,
             "leokani" => Self::Leokani,
             "paradee" => Self::Paradee,
-            "chotu" => Self::Chotu(reader_tts::chotu::DEFAULT_SPEAKER),
+            // Chotu was the voice before mesm-tts replaced it.
+            "mesm" | "chotu" => Self::Mesm(reader_tts::mesm::DEFAULT_SPEAKER),
             #[cfg(feature = "experimental-sky")]
             "sky" => Self::Sky,
             _ => {
-                if let Some(id) = value.strip_prefix("chotu:") {
-                    return Self::Chotu(reader_tts::chotu::SPEAKERS.iter().copied()
-                        .find(|speaker| speaker.id == id).unwrap_or(reader_tts::chotu::DEFAULT_SPEAKER));
+                if let Some(id) = value.strip_prefix("mesm:").or_else(|| value.strip_prefix("chotu:")) {
+                    return Self::Mesm(reader_tts::mesm::Speaker::from_id(id).unwrap_or(reader_tts::mesm::DEFAULT_SPEAKER));
                 }
                 if let Some(id) = value.strip_prefix("paradee:") {
                     return reader_tts::paradee::SPEAKERS.iter().copied()
@@ -1736,7 +1767,7 @@ impl Voice {
             Self::Paradee => "paradee".into(),
             Self::ParadeeSpeaker(speaker) => format!("paradee:{}", speaker.id).into(),
             Self::Kale(speaker) => format!("kale:{}", speaker.id).into(),
-            Self::Chotu(speaker) => format!("chotu:{}", speaker.id).into(),
+            Self::Mesm(speaker) => format!("mesm:{}", speaker.id).into(),
             #[cfg(feature = "experimental-sky")]
             Self::Sky => "sky".into(),
         }
@@ -1905,20 +1936,28 @@ struct Paths {
 }
 
 const KALE_ASSETS: &str = "kale-tts-1-nano";
-const CHOTU_ASSETS: &str = "chotu-tts-v0.3";
+const MESM_ASSETS: &str = "mesm-tts";
 impl Paths {
     fn kale(&self) -> std::path::PathBuf {
         std::path::Path::new(&self.paradee).with_file_name("kale-tts-1-nano-b6ce188")
     }
-    fn chotu(&self) -> std::path::PathBuf {
-        std::path::Path::new(&self.paradee).with_file_name("chotu-tts-v0.3-cb381ce")
+    fn mesm(&self) -> std::path::PathBuf {
+        std::path::Path::new(&self.paradee).with_file_name("mesm-tts-40a3b2a")
     }
 }
 
-/// Chotu reads with the bundled Paradee US English frontend.
-fn install_chotu(speaker: reader_tts::chotu::Speaker, paths: &Paths) -> Result<(), String> {
+/// These voices read with the bundled Paradee US English frontend. Files that
+/// Chotu left behind are removed.
+fn install_mesm(speaker: reader_tts::mesm::Speaker, paths: &Paths) -> Result<(), String> {
     install_paradee_if_needed(&paths.paradee)?;
-    install_bundled_voice(&paths.chotu(), CHOTU_ASSETS, reader_tts::chotu::files(speaker))
+    install_bundled_voice(&paths.mesm(), MESM_ASSETS, reader_tts::mesm::files(speaker))?;
+    let _ = std::fs::remove_dir_all(std::path::Path::new(&paths.paradee).with_file_name("chotu-tts-v0.3-cb381ce"));
+    Ok(())
+}
+
+fn install_british_dictionaries(paths: &Paths) -> Result<(), String> {
+    install_bundled_voice(std::path::Path::new(&paths.paradee), "paradee-8m-v1.3",
+        reader_tts::paradee::BRITISH_DICTIONARIES.map(std::path::PathBuf::from))
 }
 
 fn install_bundled_voice(root: &std::path::Path, bundle: &str, paths: impl IntoIterator<Item = std::path::PathBuf>)
@@ -1991,31 +2030,28 @@ fn install_paradee_if_needed(path: &str) -> Result<(), String> {
         if value.is_null() { Ok(()) } else { Err(bridge::get_string(env, &value)) }
     })
 }
-/// Prefer bundled Chotu Heart, then bundled Paradee, for playback and chapter
+/// Prefer bundled mesm-tts Heart, then bundled Paradee, for playback and chapter
 /// preparation, including the first run. Builds without a bundle still resolve
 /// their installed models.
 fn resolve_voice(voice: Voice, paths: &Paths) -> Result<Voice, String> {
     if let Some(speaker) = voice.paradee_speaker() {
         install_paradee_if_needed(&paths.paradee)?;
-        if speaker.locale == "en-gb" {
-            install_bundled_voice(std::path::Path::new(&paths.paradee), "paradee-8m-v1.3",
-                reader_tts::paradee::BRITISH_DICTIONARIES.map(std::path::PathBuf::from))?;
-        }
+        if speaker.locale == "en-gb" { install_british_dictionaries(paths)?; }
         return Ok(voice);
     }
     if let Voice::Kale(speaker) = voice {
         install_bundled_voice(&paths.kale(), KALE_ASSETS, reader_tts::kale::files(speaker))?;
         return Ok(voice);
     }
-    if let Voice::Chotu(speaker) = voice {
-        install_chotu(speaker, paths)?;
+    if let Voice::Mesm(speaker) = voice {
+        install_mesm(speaker, paths)?;
         return Ok(voice);
     }
     Ok(if voice == Voice::Auto {
-        // Auto defaults to Chotu Heart, bundled with its pronunciation data.
-        match install_chotu(reader_tts::chotu::DEFAULT_SPEAKER, paths) {
-            Ok(()) => return Ok(Voice::Chotu(reader_tts::chotu::DEFAULT_SPEAKER)),
-            Err(error) => log::warn!("Bundled Chotu unavailable, trying other voices: {error}"),
+        // Auto defaults to mesm-tts Heart, bundled with its pronunciation data.
+        match install_mesm(reader_tts::mesm::DEFAULT_SPEAKER, paths) {
+            Ok(()) => return Ok(Voice::Mesm(reader_tts::mesm::DEFAULT_SPEAKER)),
+            Err(error) => log::warn!("Bundled mesm-tts unavailable, trying other voices: {error}"),
         }
         if paradee_installed(&paths.paradee) || paradee_bundled()? {
             install_paradee_if_needed(&paths.paradee)?;
@@ -2066,10 +2102,9 @@ fn voice_key(voice: Voice, paths: &Paths) -> Result<VoiceKey, String> {
             files
         }
         Voice::Kale(speaker) => reader_tts::kale::files(speaker).into_iter().map(|name| paths.kale().join(name)).collect(),
-        Voice::Chotu(speaker) => {
-            let mut files: Vec<_> = reader_tts::chotu::files(speaker).into_iter().map(|name| paths.chotu().join(name)).collect();
-            let frontend = Path::new(&paths.paradee);
-            files.extend(PARADEE_FILES.iter().map(|name| frontend.join(name)));
+        Voice::Mesm(speaker) => {
+            let mut files: Vec<_> = reader_tts::mesm::files(speaker).into_iter().map(|name| paths.mesm().join(name)).collect();
+            files.extend(PARADEE_FILES.iter().map(|name| Path::new(&paths.paradee).join(name)));
             files
         }
         Voice::Phonon => {
@@ -2127,11 +2162,11 @@ fn load_voice_engine(voice: Voice, paths: &Paths, mut report: impl FnMut(Option<
                 .map(|engine| VoiceEngine::Waveform(WaveformEngine::Paradee(engine)))
                 .map_err(|error| format!("Paradee 8M v1.3 unavailable: {error}"))
         }
-        Voice::Chotu(speaker) => {
-            report(Some(reader_tts::LoadStage { label: "Loading Chotu", completed: 0, total: 1 }));
-            reader_tts::chotu::Chotu::load(&paths.chotu(), speaker, Some(std::path::Path::new(&paths.paradee)))
-                .map(|engine| VoiceEngine::Waveform(WaveformEngine::Chotu(engine)))
-                .map_err(|error| format!("Chotu-TTS v0.3 unavailable: {error}"))
+        Voice::Mesm(speaker) => {
+            report(Some(reader_tts::LoadStage { label: "Loading voice", completed: 0, total: 1 }));
+            reader_tts::mesm::Mesm::load(&paths.mesm(), speaker, std::path::Path::new(&paths.paradee))
+                .map(|engine| VoiceEngine::Waveform(WaveformEngine::Mesm(Box::new(engine))))
+                .map_err(|error| format!("{} voice unavailable: {error}", speaker.name))
         }
         Voice::Kale(speaker) => {
             report(Some(reader_tts::LoadStage { label: "Loading Kale Nano", completed: 0, total: 1 }));
@@ -2381,7 +2416,8 @@ pub fn play(
         prefetch_cache: prefetch_cache(),
     };
     let voice = resolve_voice(voice, &paths)?;
-    let precise_word_timing = precise_word_timing && voice.english_word_timing();
+    let precise_word_timing = precise_word_timing
+        && (voice == Voice::Leokani || !voice.model_word_timing());
     if voice == Voice::Phonon && !precise_word_timing && cfg!(any(
         feature = "benchmark-cold-align-overlap", feature = "benchmark-lazy-align",
         feature = "benchmark-phonon-deferred-windowed", feature = "benchmark-phonon-pipeline",
@@ -2415,8 +2451,7 @@ pub fn play(
     // This allocation belongs to one UI playback session; a cancelled worker
     // cannot publish its job into the replacement session's handle.
     active_job.store(id, Ordering::Release);
-    let media_chapter = media_label(progress_sink.book.chapters.get(start_chapter)
-        .map(|chapter| chapter.title.as_str()).unwrap_or(""));
+    let media_chapter = media_label(&progress_sink.book.place_name(start_chapter, 0));
     let media_book = media_label(&progress_sink.book.title);
     let media_author = media_label(&progress_sink.book.author);
     let (started_tx, started_rx) = channel();
@@ -2526,6 +2561,29 @@ pub extern "C" fn Java_dev_gpui_mobile_GpuiInputActivity_nativePreloadForeground
     chapter_preload_worker::set_foreground(visible);
     #[cfg(not(all(feature = "reader-chapter-preload", any(not(feature = "benchmark"), feature = "benchmark-sentence-cache"))))]
     let _ = visible;
+}
+
+/// A private copy of a book another app shared, or why it could not be read.
+type SharedBook = Result<std::path::PathBuf, String>;
+fn shared_books() -> &'static (flume::Sender<SharedBook>, flume::Receiver<SharedBook>) {
+    static BOOKS: OnceLock<(flume::Sender<SharedBook>, flume::Receiver<SharedBook>)> = OnceLock::new();
+    BOOKS.get_or_init(flume::unbounded)
+}
+/// Books wait here until the reader exists, so a share can start the app.
+pub fn shared_book_receiver() -> flume::Receiver<SharedBook> { shared_books().1.clone() }
+
+#[no_mangle]
+pub extern "C" fn Java_dev_gpui_mobile_OpenBookActivity_nativeOpenBook<'local>(
+    mut env: jni::EnvUnowned<'local>,
+    _class: jni::objects::JClass<'local>,
+    path: jni::objects::JString<'local>,
+    error: jni::objects::JString<'local>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        let book = if path.is_null() { Err(error.try_to_string(env)?) } else { Ok(std::path::PathBuf::from(path.try_to_string(env)?)) };
+        let _ = shared_books().0.send(book);
+        Ok(())
+    });
 }
 
 #[no_mangle]
@@ -2835,13 +2893,13 @@ fn play_inner(
         return Ok(());
     }
     // Benchmark events name the voice that actually generated the PCM; the
-    // waveform path below is shared by Phonon, Paradee, Kale and Chotu.
+    // waveform path below is shared by Phonon, Paradee, Kale and mesm-tts.
     #[allow(unused_variables)]
     let bench_model: &'static str = match voice {
         Voice::Leokani => "leokani", Voice::Phonon => "phonon",
         Voice::Paradee | Voice::ParadeeSpeaker(_) => "paradee",
         Voice::Kale(_) => "kale",
-        Voice::Chotu(_) => "chotu",
+        Voice::Mesm(_) => "mesm",
         #[cfg(feature = "experimental-sky")]
         Voice::Sky => "sky", Voice::Auto => "auto",
     };
@@ -3205,7 +3263,7 @@ fn play_inner(
             #[cfg(feature = "reader-spooled-prefetch")]
             let spooled = paths.prefetch_cache.as_ref()
                 .and_then(|(directory, limit)| prefetch_stage::spooled_channel(
-                    std::path::Path::new(directory), 8 * 1024 * 1024, *limit, 8 * 1024 * 1024).ok());
+                    std::path::Path::new(directory), 8 * 1024 * 1024, (*limit).min(128 * 1024 * 1024), 8 * 1024 * 1024).ok());
             #[cfg(all(feature = "reader-spooled-prefetch", feature = "benchmark"))]
             emit_playback_event!("prefetch_spool_ready", serde_json::json!({
                 "active": spooled.is_some(),
@@ -3420,7 +3478,7 @@ fn play_inner(
                         use crate::highlight_transition::TimingSource;
                         let quiet_limit = match (voice, metadata.0.last().map(|word| word.timing_source)) {
                             (Voice::Leokani, Some(TimingSource::Model)) => Some(1e-6),
-                            (voice, Some(TimingSource::Alignment)) if voice.is_waveform() => Some(reader_tts::paradee::QUIET_WAVEFORM_THRESHOLD),
+                            (voice, Some(_)) if voice.is_waveform() => Some(reader_tts::paradee::QUIET_WAVEFORM_THRESHOLD),
                             _ => None,
                         };
                         quiet_limit.filter(|_| producer_book.chapters.get(metadata.1).is_some_and(|chapter|
@@ -4463,9 +4521,11 @@ fn play_inner(
                     #[cfg(not(feature = "benchmark-phonon-long-stream"))]
                     { pcm.extend_from_slice(chunk); true }
                 };
+                let mut own_words = None;
                 let synthesis = if let Some(engine) = waveform.as_deref_mut() {
-                    engine.synthesize(synthesis_text, generation_speed).map(|samples| {
-                        receive_pcm(&samples);
+                    engine.synthesize(synthesis_text, generation_speed).map(|speech| {
+                        receive_pcm(&speech.pcm);
+                        own_words = voice.model_word_timing().then_some(speech.words);
                     })
                 } else {
                     engine.unwrap().stream(synthesis_text, receive_pcm).map_err(|error| error.to_string())
@@ -4520,16 +4580,11 @@ fn play_inner(
                     if let Ok(mut state) = queue_timeline.lock() { state.queue.word_timing((chapter, sentence_index)); }
                 }
                 #[cfg(feature = "experimental-phonon-chapter-headings")]
-                let transcript = chapter_rewrite.map(|(_, words)| Ok(words))
-                    .unwrap_or_else(|| reader_tts::transcript::normalize_with_source_ranges(sentence));
+                let words = chapter_rewrite.map_or_else(|| alignment_transcript(voice.is_waveform(), sentence).unwrap_or_default(),
+                    |(_, words)| words.into_iter().map(|word| reader_align::SpokenWord { spoken: word.spoken, source: word.source }).collect());
                 #[cfg(not(feature = "experimental-phonon-chapter-headings"))]
-                let transcript = reader_tts::transcript::normalize_with_source_ranges(sentence);
-                let transcript = if voice.paradee_speaker().is_some() {
-                    reader_tts::paradee::spoken_words(sentence).map_err(|error| error.to_string())
-                } else { transcript };
-                let words = match transcript {
-                    Ok(words) => words.into_iter().map(|word| reader_align::SpokenWord { spoken: word.spoken, source: word.source }).collect::<Vec<_>>(),
-                    Err(_) => Vec::new(),
+                let words = if own_words.is_some() { Vec::new() } else {
+                    alignment_transcript(voice.is_waveform(), sentence).unwrap_or_default()
                 };
                 #[cfg(feature = "benchmark-phonon-deferred-windowed")]
                 {
@@ -4710,10 +4765,13 @@ fn play_inner(
                     #[cfg(not(feature = "benchmark-lazy-align"))]
                     { None }
                 }) };
+                if let Some(words) = own_words { timings = model_words(&words, chapter, source_offset, 0); }
                 let valid_ranges = crate::cache_timings::valid(sentence, source_offset, pcm.len(),
                     timings.iter().map(|word| (word.source.clone(), word.start, word.end)));
                 #[cfg(feature = "benchmark")]
                 {
+                    let alignment_available = alignment_available || !timings.is_empty();
+                    let alignment_outcome = if voice.model_word_timing() { "model" } else { alignment_outcome };
                     emit_playback_event!("alignment_complete", serde_json::json!({
                         "model":bench_model, "available":alignment_available, "outcome":alignment_outcome,
                         "spoken_word_count":spoken_word_count, "pcm_frames":pcm.len(),

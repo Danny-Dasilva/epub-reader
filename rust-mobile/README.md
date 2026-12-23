@@ -14,8 +14,8 @@ for framework choices, narration and highlighting design, and device-test gates.
 - `crates/reader-epub`: EPUB import and structured reader data. Offsets are
   UTF-8 bytes; they are not JavaScript UTF-16 offsets. Ruby base text is kept,
   but ruby pronunciation annotations are not yet displayed or narrated.
-  Explicit `<pre>` line breaks are retained as separate reading blocks; the
-  sentence-based layouts do not yet preserve exact indentation or spacing.
+  Explicit `<pre>` line breaks are retained as separate reading blocks, with
+  their indentation; spacing within a line is not aligned in columns.
 - `crates/reader-tts`: local Leokani and Phonon inference. The instrumented
   Leokani graph exposes model durations and the contextual phonemizer can map
   supported text back to source words; fallback text may lack word timing.
@@ -77,7 +77,7 @@ device behavior still need validation. See
 
 ## Speech models
 
-Phonon 31M English, Paradee 8M v1.3, Kale Nano and Chotu-TTS v0.3 are
+Phonon 31M English, Paradee 8M v1.3, Kale Nano and mesm-tts are
 distributed under Apache-2.0. Leokani TTS 7M is
 distributed under CC BY-NC 4.0, with additional model-card terms and separate
 G2P attribution requirements. Review the original model cards and notices
@@ -85,7 +85,7 @@ before distributing an app or models:
 
 - <https://huggingface.co/gradium/phonon-31m-en>
 - <https://huggingface.co/milliwattlabs/leokani-tts-7M>
-- <https://huggingface.co/KingNish/Chotu-TTS-v0.3>
+- <https://huggingface.co/mesmertech/mesm-tts>
 
 The choice of model must not imply the presence of accurate timestamps. A
 duration-derived or acoustic alignment needs to be checked against actual

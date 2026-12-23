@@ -39,7 +39,7 @@ public final class GpuiFilePicker {
         return copySelectedFile(activity, Uri.parse(result.get(0)));
     }
 
-    private static String copySelectedFile(Activity activity, Uri uri) throws IOException {
+    static String copySelectedFile(Activity activity, Uri uri) throws IOException {
         File destination = null;
         boolean complete = false;
         try {

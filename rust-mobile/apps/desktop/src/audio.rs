@@ -94,6 +94,16 @@ fn validated_model_words(sentence: &str, pcm: &[f32], prior: &mut usize,
         word.samples.start as f64 / 24_000. .. word.samples.end as f64 / 24_000.)).collect())
 }
 
+/// Timings a voice reported for its own PCM. Having none is normal for a pause.
+fn own_words(sentence: &str, pcm: &[f32], words: Vec<reader_tts::leokani::WordTiming>, prior: &mut usize, last: bool)
+    -> (Vec<(Range<usize>, Range<f64>)>, Option<String>) {
+    if words.is_empty() { return (Vec::new(), None); }
+    match validated_model_words(sentence, pcm, prior, words, last) {
+        Some(words) => (words, None),
+        None => (Vec::new(), Some("Word timing unavailable for this sentence.".into())),
+    }
+}
+
 fn validated_alignment_words(sentence: &str, frames: usize,
     words: Vec<reader_align::DisplayWordAlignment>) -> Option<Vec<(Range<usize>, Range<f64>)>> {
     let mut check = Vec::with_capacity(words.len());
@@ -112,6 +122,7 @@ enum Voice {
     Sky { tts: reader_tts::sky_v3::SkyV3, frontend: reader_tts::espeak::Espeak },
     Phonon(reader_tts::Phonon),
     Paradee(reader_tts::Paradee),
+    Mesm(Box<reader_tts::mesm::Mesm>),
     Leokani {
         tts: reader_tts::leokani::Leokani,
         frontend: reader_tts::espeak::Espeak,
@@ -126,7 +137,8 @@ pub enum VoiceChoice {
     Phonon,
     Leokani,
     Sky,
-    Paradee,
+    Paradee(reader_tts::paradee::Speaker),
+    Mesm(reader_tts::mesm::Speaker),
 }
 
 /// Both the desktop resampler and word-timing conversion consume 24 kHz PCM.
@@ -143,23 +155,73 @@ fn validate_voice_rate(choice: VoiceChoice, rate: u32) -> Result<(), String> {
 }
 
 impl VoiceChoice {
-    pub const ALL: [Self; 4] = [Self::Paradee, Self::Phonon, Self::Leokani, Self::Sky];
+    pub const PARADEE: Self = Self::Paradee(reader_tts::paradee::DEFAULT_SPEAKER);
+    pub const MESM: Self = Self::Mesm(reader_tts::mesm::DEFAULT_SPEAKER);
+    /// One entry per model, with its default speaker.
+    pub const ALL: [Self; 5] = [Self::MESM, Self::PARADEE, Self::Phonon, Self::Leokani, Self::Sky];
 
     pub fn from_setting(value: Option<&str>) -> Result<Self, &'static str> {
         match value {
             None | Some("phonon") => Ok(Self::Phonon),
             Some("leokani") => Ok(Self::Leokani),
             Some("sky") => Ok(Self::Sky),
-            Some("paradee") => Ok(Self::Paradee),
-            Some(_) => Err("NARRATOR_TTS_VOICE must be paradee, phonon, leokani, or sky"),
+            Some("paradee") => Ok(Self::PARADEE),
+            // Chotu was the voice before mesm-tts replaced it.
+            Some("mesm" | "chotu") => Ok(Self::MESM),
+            // "paradee:am_puck" selects a speaker.
+            Some(value) => value.strip_prefix("mesm:").or_else(|| value.strip_prefix("chotu:"))
+                .and_then(reader_tts::mesm::Speaker::from_id).map(Self::Mesm)
+                .or_else(|| Self::PARADEE.speakers().into_iter().find(|voice| voice.setting() == value))
+                .ok_or("NARRATOR_TTS_VOICE must be mesm, paradee, phonon, leokani, or sky"),
         }
+    }
+    /// The saved and environment-variable form accepted by `from_setting`.
+    pub fn setting(self) -> String {
+        match self {
+            Self::PARADEE => "paradee".into(),
+            Self::MESM => "mesm".into(),
+            Self::Paradee(speaker) => format!("paradee:{}", speaker.id),
+            Self::Mesm(speaker) => format!("mesm:{}", speaker.id),
+            Self::Phonon => "phonon".into(),
+            Self::Leokani => "leokani".into(),
+            Self::Sky => "sky".into(),
+        }
+    }
+    /// Every voice of the same model, or nothing for a single-speaker model.
+    pub fn speakers(self) -> Vec<Self> {
+        match self {
+            Self::Paradee(_) => reader_tts::paradee::SPEAKERS.into_iter().map(Self::Paradee).collect(),
+            Self::Mesm(_) => reader_tts::mesm::SPEAKERS.into_iter().map(Self::Mesm).collect(),
+            _ => Vec::new(),
+        }
+    }
+    pub fn speaker_label(self) -> Option<String> {
+        let (name, accent) = match self {
+            Self::Paradee(speaker) => (speaker.name, match speaker.locale {
+                "en-us" => "US English", "en-gb" => "UK English", "hi" => "Hindi", "fr" => "French", _ => "Spanish",
+            }),
+            Self::Mesm(speaker) => return Some(speaker.label.into()),
+            _ => return None,
+        };
+        Some(format!("{name} · {accent}"))
+    }
+    pub fn same_model(self, other: Self) -> bool {
+        std::mem::discriminant(&self) == std::mem::discriminant(&other)
+    }
+    /// Voices whose speech does not depend on the generation-speed setting.
+    pub fn fixed_generation_speed(self) -> bool { matches!(self, Self::Phonon) }
+    /// Voices that place words from the durations their model predicts, and so
+    /// never need the acoustic aligner.
+    pub fn times_own_words(self) -> bool {
+        matches!(self, Self::Leokani | Self::Paradee(_) | Self::Mesm(_))
     }
     pub fn name(self) -> &'static str {
         match self {
             Self::Phonon => "Phonon",
             Self::Leokani => "Leokani",
             Self::Sky => "Sky v3",
-            Self::Paradee => "Paradee 8M v1.3",
+            Self::Paradee(_) => "Paradee 8M v1.3",
+            Self::Mesm(_) => "Mesm",
         }
     }
 }
@@ -184,10 +246,34 @@ const PARADEE_MODEL_FILES: [&str; 6] = [
     "paradee_int8.onnx", "config.json", "g2p.onnx", "g2p.json.gz", "us_gold.json", "us_silver.json",
 ];
 
+fn mesm_directory(model: &Path) -> PathBuf {
+    std::env::var_os("NARRATOR_MESM_MODEL").map(PathBuf::from)
+        .unwrap_or_else(|| model.parent().unwrap_or(model).join("mesm-tts"))
+}
+
+/// The Paradee directory, once it holds what a speaker of `british` or US
+/// English (or another Paradee language) needs.
+fn paradee_assets(model: &Path, british: bool) -> Result<PathBuf, String> {
+    let directory = paradee_directory(model);
+    let dictionaries: &[&str] = if british { &reader_tts::paradee::BRITISH_DICTIONARIES } else { &[] };
+    if PARADEE_MODEL_FILES.iter().chain(dictionaries).all(|file| directory.join(file).is_file()) { Ok(directory) }
+    else { Err(format!("Paradee assets not found in {}; set NARRATOR_PARADEE_MODEL to the Paradee 8M v1.3 model directory", directory.display())) }
+}
+
+/// The mesm-tts directory and the Paradee directory it pronounces text with.
+fn mesm_assets(model: &Path, speaker: reader_tts::mesm::Speaker) -> Result<(PathBuf, PathBuf), String> {
+    let directory = mesm_directory(model);
+    if !reader_tts::mesm::files(speaker).iter().all(|file| directory.join(file).is_file()) {
+        return Err(format!("{} voice not found in {}; set NARRATOR_MESM_MODEL to the mesm-tts model directory", speaker.name, directory.display()));
+    }
+    Ok((directory, paradee_assets(model, false)?))
+}
+
 pub fn provisioned_voice(model: &Path) -> VoiceChoice {
-    let paradee = paradee_directory(model);
-    if PARADEE_MODEL_FILES.iter().all(|file| paradee.join(file).is_file()) {
-        VoiceChoice::Paradee
+    if mesm_assets(model, reader_tts::mesm::DEFAULT_SPEAKER).is_ok() {
+        VoiceChoice::MESM
+    } else if paradee_assets(model, false).is_ok() {
+        VoiceChoice::PARADEE
     } else if sky_provisioned() {
         VoiceChoice::Sky
     } else {
@@ -198,14 +284,19 @@ pub fn provisioned_voice(model: &Path) -> VoiceChoice {
 fn load_voice(choice: VoiceChoice, phonon_path: &Path, mut report: impl FnMut(Option<reader_tts::LoadStage>)) -> Result<Voice, String> {
     use reader_tts::LoadStage;
     let result = (|| match choice {
-        VoiceChoice::Paradee => {
-            let directory = paradee_directory(phonon_path);
-            if !PARADEE_MODEL_FILES.iter().all(|file| directory.join(file).is_file()) {
-                return Err(format!("Paradee assets not found in {}; set NARRATOR_PARADEE_MODEL to the Paradee 8M v1.3 model directory", directory.display()));
-            }
+        VoiceChoice::Mesm(speaker) => {
+            let (directory, frontend) = mesm_assets(phonon_path, speaker)?;
+            report(Some(LoadStage { label: "Loading voice", completed: 0, total: 1 }));
+            init_onnx()?;
+            let voice = reader_tts::mesm::Mesm::load(&directory, speaker, &frontend).map_err(|error| error.to_string())?;
+            validate_voice_rate(choice, reader_tts::mesm::SAMPLE_RATE)?;
+            Ok(Voice::Mesm(Box::new(voice)))
+        }
+        VoiceChoice::Paradee(speaker) => {
+            let directory = paradee_assets(phonon_path, speaker.locale == "en-gb")?;
             report(Some(LoadStage { label: "Loading Paradee", completed: 0, total: 1 }));
             init_onnx()?;
-            let voice = reader_tts::Paradee::load(&directory).map_err(|error| error.to_string())?;
+            let voice = reader_tts::Paradee::load_speaker(&directory, speaker).map_err(|error| error.to_string())?;
             validate_voice_rate(choice, voice.sample_rate())?;
             Ok(Voice::Paradee(voice))
         }
@@ -1182,17 +1273,14 @@ fn init_onnx() -> Result<(), String> {
     Ok(())
 }
 
-fn alignment_directory(model: &Path, voice: VoiceChoice) -> PathBuf {
+fn alignment_directory(model: &Path) -> PathBuf {
     std::env::var_os("NARRATOR_ALIGNMENT_MODEL")
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            let directory = if voice == VoiceChoice::Paradee { paradee_directory(model) } else { model.to_owned() };
-            directory.parent().unwrap_or(&directory).join("wav2vec2-ctc")
-        })
+        .unwrap_or_else(|| model.parent().unwrap_or(model).join("wav2vec2-ctc"))
 }
 
-fn load_aligner(model: &Path, voice: VoiceChoice, warn: impl Fn(String)) -> Option<reader_align::Wav2VecAligner> {
-    let dir = alignment_directory(model, voice);
+fn load_aligner(model: &Path, warn: impl Fn(String)) -> Option<reader_align::Wav2VecAligner> {
+    let dir = alignment_directory(model);
     if !dir.join("model_int8.onnx").is_file() || !dir.join("vocab.json").is_file() {
         warn(format!(
             "Word alignment model not installed at {}",
@@ -1289,24 +1377,18 @@ fn synthesize_sentence(
             }
         }
         Voice::Paradee(engine) => {
-            let pcm = engine.synthesize(text, generation_speed)
+            let speech = engine.synthesize(text, generation_speed)
                 .map_err(|error| format!("Paradee synthesis failed: {error}"))?;
             if !running() { return Ok(None); }
-            let needs_alignment = precise_word_timing && !reader_tts::paradee::is_nonverbal(text);
-            let mapped = if needs_alignment {
-                aligner.as_mut().and_then(|aligner| {
-                    let words = reader_tts::paradee::spoken_words(text).ok()?.into_iter()
-                        .map(|word| reader_align::SpokenWord { spoken: word.spoken, source: word.source })
-                        .collect::<Vec<_>>();
-                    let words = aligner.align_24khz(&pcm, &words)
-                        .and_then(|words| reader_align::merge_display_intervals(&words)).ok()?;
-                    validated_alignment_words(text, pcm.len(), words)
-                }).unwrap_or_default()
-            } else { Vec::new() };
-            asr_aligned = !mapped.is_empty();
-            let warning = (needs_alignment && !asr_aligned)
-                .then(|| "Word timing unavailable for this Paradee sentence.".to_owned());
-            if !running() || !submit(&pcm, mapped, warning, asr_aligned) { return Ok(None); }
+            let (words, warning) = own_words(text, &speech.pcm, speech.words, &mut 0, true);
+            if !submit(&speech.pcm, words, warning, false) { return Ok(None); }
+        }
+        Voice::Mesm(engine) => {
+            let speech = engine.synthesize(text, generation_speed)
+                .map_err(|error| format!("Speech synthesis failed: {error}"))?;
+            if !running() { return Ok(None); }
+            let (words, warning) = own_words(text, &speech.pcm, speech.words, &mut 0, true);
+            if !submit(&speech.pcm, words, warning, false) { return Ok(None); }
         }
         Voice::Phonon(engine) => {
             let mut pcm = Vec::new();
@@ -1398,8 +1480,8 @@ pub fn prepare_chapter(
                     if let Ok(mut cache) = preload.cache.lock() { cache.voice_loading = stage; }
                 })?;
                 if !running() { break; }
-                let aligner = if precise_word_timing && voice_choice != VoiceChoice::Leokani {
-                    load_aligner(&path, voice_choice, |message| {
+                let aligner = if precise_word_timing && !voice_choice.times_own_words() {
+                    load_aligner(&path, |message| {
                         if let Ok(mut cache) = preload.cache.lock() { cache.alignment_warning = Some(message); }
                     })
                 } else { None };
@@ -1749,8 +1831,8 @@ pub fn stream_audio_with_timing(
                         if let Ok(mut loading) = target.voice_loading.lock() { *loading = stage; }
                     })?;
                     if !active.load(Ordering::Acquire) || worker_failed.load(Ordering::Acquire) { break 'produce; }
-                    let aligner = if precise_word_timing && voice_choice != VoiceChoice::Leokani {
-                        load_aligner(&path, voice_choice, |message| target.warn(message))
+                    let aligner = if precise_word_timing && !voice_choice.times_own_words() {
+                        load_aligner(&path, |message| target.warn(message))
                     } else { None };
                     engine = Some((voice, aligner));
                 }
@@ -2465,6 +2547,29 @@ mod tests {
             .is_some());
     }
     #[test]
+    #[ignore = "requires Paradee, mesm-tts, ONNX Runtime and explicit null output"]
+    fn voices_that_time_their_own_words_run_through_native_output_without_an_aligner() {
+        assert_eq!(std::env::var("NARRATOR_DESKTOP_NULL_SMOKE").as_deref(), Ok("1"));
+        for voice in [VoiceChoice::MESM, VoiceChoice::PARADEE] {
+            let mut book = reader_epub::parse_epub(include_bytes!("../../../../e2e/fixtures/sample.epub")).unwrap();
+            book.chapters.truncate(1);
+            book.chapters[0].sentences.truncate(2);
+            let sentences: Vec<String> = book.chapters[0].sentences.iter().map(|sentence| sentence.text.clone()).collect();
+            let state = Arc::new(PlaybackState::new());
+            let result = stream_audio(PathBuf::from("/unused-phonon-model"), voice, Arc::new(book), 0, 0,
+                Arc::new(AtomicBool::new(true)), state.clone());
+            assert!(result.is_ok(), "{voice:?}: {result:?}");
+            assert_eq!(state.completed_sentences().unwrap().len(), 2, "{voice:?}");
+            let timeline = state.timeline.lock().unwrap();
+            assert!(timeline.iter().all(|segment| segment.warning.is_none()), "{voice:?}");
+            for (index, text) in sentences.iter().enumerate() {
+                let words: usize = timeline.iter().filter(|segment| segment.index == index).map(|segment| segment.words.len()).sum();
+                assert!(words > 0 && words >= text.split_whitespace().count(), "{voice:?} timed {words} words of {text:?}");
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "requires Sky, eSpeak, ONNX Runtime, alignment model and explicit null output"]
     fn sky_runs_through_native_output_with_word_alignment() {
         assert_eq!(std::env::var("NARRATOR_DESKTOP_NULL_SMOKE").as_deref(), Ok("1"));
@@ -2740,7 +2845,7 @@ mod tests {
         chapter.sentences = (0..24).map(|index| reader_epub::Sentence {
             id: format!("s{index}"), chapter_id: chapter.id.clone(), text: "The lighthouse shines brightly.".into(),
             start_index: 0, end_index: 0, formatting: vec![], block_type: None,
-            block_level: None, is_block_start: true, is_block_end: true,
+            block_level: None, is_block_start: true, is_block_end: true, spoken: None,
         }).collect();
         let state = Arc::new(PlaybackState::new()); state.set_paused(true);
         let active = Arc::new(AtomicBool::new(true));

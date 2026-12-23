@@ -2,8 +2,36 @@
 //!
 //! This selects when to poll; it never predicts or advances the audio clock.
 
+use std::time::{Duration, Instant};
+
 const DEFAULT_MS: u64 = 33;
 const MIN_MS: u64 = 8;
+
+/// While paused, the clock only has to notice a resume from outside the app.
+/// Play and seek inside it ask for a sample at once.
+const IDLE_MS: u64 = 250;
+const SETTLE: Duration = Duration::from_secs(1);
+
+/// Slows the clock samples once playback has been paused for a moment.
+#[derive(Default)]
+pub struct IdlePoll { still: Option<(u64, Instant)> }
+
+impl IdlePoll {
+    pub fn delay_ms(&mut self, paused: bool, frame: u64, now: Instant, normal: u64) -> u64 {
+        if !paused { self.still = None; return normal; }
+        match self.still.filter(|(seen, _)| *seen == frame) {
+            Some((_, since)) if now.saturating_duration_since(since) >= SETTLE => IDLE_MS,
+            Some(_) => normal,
+            None => { self.still = Some((frame, now)); normal }
+        }
+    }
+}
+
+/// How long to wait before reading the queue again, after a number of reads
+/// that found nothing new.
+pub fn queue_delay_ms(unchanged: u32, paused: bool) -> u64 {
+    match (unchanged >= 8, paused) { (false, _) => 120, (true, false) => 240, (true, true) => 500 }
+}
 
 /// `words` must be sorted by start frame as required by timeline lookup.
 /// A paused, unavailable, or zero clock retains the normal cadence.
@@ -54,7 +82,24 @@ mod timeline_sample;
 
 #[cfg(test)]
 mod tests {
-    use super::delay_ms;
+    use super::{delay_ms, queue_delay_ms, IdlePoll};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_settled_pause_is_sampled_slowly_until_anything_changes() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut idle = IdlePoll::default();
+        assert_eq!(idle.delay_ms(false, 100, at(0), 20), 20);
+        assert_eq!(idle.delay_ms(true, 100, at(10), 33), 33);
+        assert_eq!(idle.delay_ms(true, 120, at(500), 33), 33); // output still draining
+        assert_eq!(idle.delay_ms(true, 120, at(1_400), 33), 33);
+        assert_eq!(idle.delay_ms(true, 120, at(1_500), 33), 250);
+        assert_eq!(idle.delay_ms(true, 90, at(1_600), 33), 33); // a seek
+        assert_eq!(idle.delay_ms(false, 90, at(9_000), 8), 8);
+        assert_eq!(idle.delay_ms(true, 90, at(9_010), 33), 33);
+        assert_eq!((queue_delay_ms(7, true), queue_delay_ms(8, true), queue_delay_ms(8, false)), (120, 500, 240));
+    }
     fn delay(words: &[(u64, u64)], frame: u64, paused: bool) -> u64 {
         delay_ms(words, frame, paused, 24_000, 100, |w| w.0, |w| w.1)
     }

@@ -1,6 +1,8 @@
 //! Paint-only fade for the currently presented word.
 use std::time::{Duration, Instant};
 pub const DURATION: Duration = Duration::from_millis(120);
+/// Lowest opacity at which the word mark keeps its text legible in every theme.
+pub const CONTRAST_FLOOR: f32 = 0.65;
 
 /// Never fade text below its palette's contrast-safe floor. The deadline lives
 /// in reader state, so recycled rows cannot restart a completed transition.

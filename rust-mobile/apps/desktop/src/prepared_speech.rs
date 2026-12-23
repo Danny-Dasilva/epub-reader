@@ -17,7 +17,7 @@ mod disk;
 mod models;
 
 pub(super) const CAPTURE_LIMIT: usize = 2 * 1024 * 1024;
-const DISK_ALLOWANCE: usize = 64 * 1024 * 1024;
+const DISK_ALLOWANCE: usize = 1024 * 1024 * 1024;
 
 pub struct SpeechLocation {
     pub directory: PathBuf,
@@ -85,8 +85,9 @@ impl SpeechLocation {
         drop(observed);
         // Leave the producer free to confirm a write while the watcher checks
         // bounded filesystem metadata. Playback still validates PCM on read.
+        let saved = self.store.saved(&self.book_id);
         let present: SavedAudio = Arc::new(records.into_iter().filter_map(|record|
-            self.store.has_record(&self.book_id, &record.key)
+            saved(&record.key)
                 .then_some((record.position, record.aligned))).collect());
         if self.store.directory_stamp() != stamp { return None; }
         let mut observed = self.observed.lock().ok()?;
@@ -127,12 +128,12 @@ impl PreparedSpeech {
         precise: bool,
     ) -> Option<Self> {
         let location = location.filter(|location| disk::valid_book_id(&location.book_id))?;
-        let requires_alignment = precise && voice != VoiceChoice::Leokani;
+        let requires_alignment = precise && !voice.times_own_words();
         let identity = voice_identity(model, voice, requires_alignment)?;
         let mut hash = Sha256::new();
         hash.update(format!("desktop-v1\0{voice:?}\0{identity:?}\0"));
         hash.update(
-            if voice == VoiceChoice::Phonon {
+            if voice.fixed_generation_speed() {
                 100u32
             } else {
                 speed
@@ -320,9 +321,11 @@ fn voice_identity(model: &Path, voice: VoiceChoice, alignment: bool) -> Option<m
         VoiceChoice::Phonon => model.to_owned(),
         VoiceChoice::Leokani => std::env::var_os("NARRATOR_LEOKANI_MODEL")?.into(),
         VoiceChoice::Sky => std::env::var_os("NARRATOR_SKY_MODEL")?.into(),
-        VoiceChoice::Paradee => super::paradee_directory(model),
+        VoiceChoice::Paradee(_) => super::paradee_directory(model),
+        VoiceChoice::Mesm(_) => super::mesm_directory(model),
     };
     let mut files = Vec::new();
+    if matches!(voice, VoiceChoice::Mesm(_)) { add_tree(super::paradee_directory(model), &mut files)?; }
     add_tree(root, &mut files)?;
     if matches!(voice, VoiceChoice::Sky | VoiceChoice::Leokani) {
         let (library, data) = crate::espeak_bundle::resolve().ok()?;
@@ -330,7 +333,7 @@ fn voice_identity(model: &Path, voice: VoiceChoice, alignment: bool) -> Option<m
         add_tree(data?.join("espeak-ng-data"), &mut files)?;
     }
     if alignment {
-        add_tree(super::alignment_directory(model, voice), &mut files)?;
+        add_tree(super::alignment_directory(model), &mut files)?;
     }
     if voice != VoiceChoice::Phonon || alignment {
         if let Some(runtime) = std::env::var_os("ORT_DYLIB_PATH") {
@@ -372,7 +375,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reopens_exact_chunk_audio_and_highlight_timings() {
+    fn reopens_chunk_audio_and_exact_highlight_timings() {
         let directory = std::env::temp_dir().join(format!(
             "narrator-desktop-saved-speech-{}",
             std::process::id()
@@ -419,18 +422,9 @@ mod tests {
         assert!(reopened.aligned);
         assert_eq!(reopened.chunks.len(), original.chunks.len());
         for (actual, expected) in reopened.chunks.iter().zip(&original.chunks) {
-            assert_eq!(
-                actual
-                    .pcm
-                    .iter()
-                    .map(|sample| sample.to_bits())
-                    .collect::<Vec<_>>(),
-                expected
-                    .pcm
-                    .iter()
-                    .map(|sample| sample.to_bits())
-                    .collect::<Vec<_>>()
-            );
+            // Saved as sixteen-bit samples.
+            assert_eq!(actual.pcm.len(), expected.pcm.len());
+            assert!(actual.pcm.iter().zip(expected.pcm.iter()).all(|(saved, sample)| (saved - sample).abs() <= 0.5 / 32_768.));
             assert_eq!(actual.mapped, expected.mapped);
             assert_eq!(actual.warning, expected.warning);
             assert_eq!(actual.aligned, expected.aligned);

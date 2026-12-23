@@ -306,7 +306,7 @@ public final class NarratorAudio {
         File cache = activity.getCacheDir();
         if (cache == null) return 0;
         long remaining = Math.max(0L, cache.getUsableSpace() - 512L * 1024 * 1024);
-        return Math.min(128L * 1024 * 1024, remaining) & ~3L;
+        return Math.min(1024L * 1024 * 1024, remaining) & ~3L;
     }
 
     public static boolean start(int rate) { return startInternal(rate, 0); }

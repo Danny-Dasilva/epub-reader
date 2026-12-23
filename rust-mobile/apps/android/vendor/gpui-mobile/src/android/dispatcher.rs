@@ -87,39 +87,60 @@ struct MainQueue {
 
 /// A minimal fixed-size thread-pool for background tasks.
 struct ThreadPool {
-    sender: std::sync::mpsc::Sender<BoxedTask>,
+    queue: Arc<PoolQueue>,
+}
+
+/// A task wakes one idle thread. Threads that shared a channel behind a lock
+/// took turns to wait on it, so each task also woke the next one in line.
+#[derive(Default)]
+struct PoolQueue {
+    tasks: Mutex<PoolTasks>,
+    ready: parking_lot::Condvar,
+}
+
+#[derive(Default)]
+struct PoolTasks {
+    waiting: VecDeque<BoxedTask>,
+    closed: bool,
+}
+
+impl Drop for ThreadPool {
+    fn drop(&mut self) {
+        self.queue.tasks.lock().closed = true;
+        self.queue.ready.notify_all();
+    }
 }
 
 impl ThreadPool {
     fn new(threads: usize) -> Self {
-        let (sender, receiver) = std::sync::mpsc::channel::<BoxedTask>();
-        let receiver = Arc::new(Mutex::new(receiver));
+        let queue = Arc::new(PoolQueue::default());
 
         for i in 0..threads {
-            let rx = Arc::clone(&receiver);
+            let queue = Arc::clone(&queue);
             std::thread::Builder::new()
                 .name(format!("gpui-bg-{}", i))
                 .spawn(move || {
                     loop {
                         let task = {
-                            let lock = rx.lock();
-                            lock.recv()
+                            let mut tasks = queue.tasks.lock();
+                            loop {
+                                if let Some(task) = tasks.waiting.pop_front() { break task; }
+                                if tasks.closed { return; }
+                                queue.ready.wait(&mut tasks);
+                            }
                         };
-                        match task {
-                            Ok(f) => f(),
-                            Err(_) => break, // channel closed
-                        }
+                        task();
                     }
                 })
                 .expect("failed to spawn background thread");
         }
 
-        ThreadPool { sender }
+        ThreadPool { queue }
     }
 
     fn dispatch(&self, task: BoxedTask) {
-        // If the pool is shutting down the send will fail silently.
-        let _ = self.sender.send(task);
+        self.queue.tasks.lock().waiting.push_back(task);
+        self.queue.ready.notify_one();
     }
 }
 

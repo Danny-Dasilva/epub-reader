@@ -11,6 +11,8 @@ use wasm_bindgen::prelude::*;
 mod transcript;
 #[path = "../../reader-tts/src/paradee_frontend.rs"]
 mod paradee_frontend;
+#[path = "../../reader-tts/src/spoken_forms.rs"]
+mod spoken_forms;
 
 /// Return normalized spoken words with UTF-8 byte ranges in the original text.
 /// Ambiguous rewrites return an error rather than guessed source ranges.

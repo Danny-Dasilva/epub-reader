@@ -79,7 +79,7 @@ mod tests {
             if forward { if sentence < 9 { Some((chapter, sentence + 1)) } else { Some((chapter + 1, 0)) } }
             else if sentence > 0 { Some((chapter, sentence - 1)) } else { None }
         };
-        let skip = |_, sentence, forward| approximate_skip_in_span(sentence, TimelineSpan::new(10, 0), forward);
+        let skip = |_, sentence, forward| approximate_skip_in_span(sentence, &TimelineSpan::new(10, 0), forward);
         assert_eq!(resolve(0, 3, &[Command::Next, Command::Next, Command::Back, Command::Forward], false, adjacent, skip),
             Some(Selection { chapter: 0, sentence: 5, force_play: true }));
         assert_eq!(resolve(0, 8, &[Command::Next, Command::Next, Command::Next], false, adjacent, skip),
@@ -89,7 +89,7 @@ mod tests {
         assert_eq!(resolve(0, 0, &[Command::Previous], false, adjacent, skip), None);
         assert_eq!(resolve(0, 0, &[Command::Back], false, adjacent, skip),
             Some(Selection { chapter: 0, sentence: 0, force_play: true }));
-        let skip_hidden = |_, sentence, forward| approximate_skip_in_span(sentence, TimelineSpan::new(10, 1), forward);
+        let skip_hidden = |_, sentence, forward| approximate_skip_in_span(sentence, &TimelineSpan::new(10, 1), forward);
         assert_eq!(resolve(0, 0, &[Command::Forward], false, adjacent, skip_hidden),
             Some(Selection { chapter: 0, sentence: 5, force_play: true }));
     }

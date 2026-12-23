@@ -81,26 +81,31 @@ impl Theme {
             Self::Sepia | Self::Light => TimelineStatColors { tts: track.retained, stt: track.timed, book: 0x785500 },
         }
     }
-    /// The rail uses quieter fills than the status text and seek preview.
+    /// Solid fills for the chapter bar, following the web timeline: purple for
+    /// played, orange for speech that is ready, green once words are aligned.
+    /// Every ready state shares one color so the orange length matches the
+    /// preloaded count; work in progress stays close to the empty rail.
     pub fn timeline_fill_colors(self) -> TimelineColors {
-        match self {
-            Self::Dark => TimelineColors {
-                played: 0x746783, current: 0x746783, timed: 0xc5b891,
-                retained: 0x9a82b5, queued: 0xb89bd0, partly_sent: 0x8e9bb6,
-                preparing: 0xa98775, waiting: 0x51464a, unavailable: 0xb76e78,
-                checking: 0x696572, prepared_earlier: 0x786f89, pending: 0x37343d,
-            },
-            Self::Sepia | Self::Light => TimelineColors {
-                played: 0x785693, current: 0x785693, timed: 0x846d36,
-                retained: 0x8c76a0, queued: 0x6f5386, partly_sent: 0x786584,
-                preparing: 0xa16f57, waiting: 0xb9a394, unavailable: 0xa14152,
-                checking: 0x898391, prepared_earlier: 0x778799, pending: 0xd3ccd6,
-            },
+        let palette = self.palette();
+        let on_bar = |color, alpha| composite(color, palette.bar, alpha);
+        let (orange, green, red, ready, gray) = match self {
+            Self::Dark => (0xf97316, 0x6ee7b7, 0xef4444, 0.65, 0x666666),
+            Self::Sepia | Self::Light => (0xea580c, 0x047857, 0xb91c1c, 0.85, 0x666666),
+        };
+        TimelineColors {
+            played: on_bar(palette.accent, 0.6), current: palette.accent,
+            timed: on_bar(green, 0.7),
+            retained: on_bar(orange, ready), queued: on_bar(orange, ready),
+            partly_sent: on_bar(orange, 0.35), preparing: on_bar(orange, 0.35),
+            waiting: on_bar(orange, 0.12), unavailable: on_bar(red, 0.8),
+            checking: on_bar(gray, 0.35), prepared_earlier: on_bar(gray, 0.45),
+            pending: on_bar(gray, 0.2),
         }
     }
     pub fn unavailable_sentence_background(self) -> u32 {
         composite(0xef4444, self.palette().background, if self == Self::Dark { 0.12 } else { 0.08 })
     }
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     pub fn sentence_underline(self) -> u32 {
         match self {
             Self::Dark => 0x816993,
@@ -114,13 +119,15 @@ impl Theme {
             _ => self.palette().highlight,
         }
     }
-    /// Word timing sources share the same reading treatment.
+    /// A faint band behind the sentence being read. The word stands out on it.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn sentence_background(self) -> u32 {
+        composite(self.palette().accent, self.palette().background, if self == Self::Dark { 0.16 } else { 0.09 })
+    }
+    /// Word timing sources share the same reading treatment: the web accent
+    /// at about half strength on dark, lighter where the text is dark.
     pub fn word_background(self) -> u32 {
-        match self {
-            Self::Dark => 0x594267,
-            Self::Sepia => 0xdac8de,
-            Self::Light => 0xe2d5ee,
-        }
+        composite(self.palette().accent, self.palette().background, if self == Self::Dark { 0.58 } else { 0.32 })
     }
 }
 
@@ -189,6 +196,10 @@ mod tests {
         for theme in [Theme::Dark, Theme::Sepia, Theme::Light] {
             let surface = theme.palette().background;
             assert!(contrast(theme.sentence_underline(), surface) >= 3.);
+            let sentence = theme.sentence_background();
+            assert!(contrast(theme.palette().text, sentence) >= 4.5 && contrast(theme.palette().muted, sentence) >= 4.5,
+                "{theme:?} text on the sentence band");
+            assert!(contrast(theme.word_background(), sentence) >= 1.35, "{theme:?} word on the sentence band");
             assert!(contrast(theme.word_background(), surface) >= 1.3);
         }
     }
@@ -209,8 +220,13 @@ mod tests {
     fn rail_states_keep_playback_and_readiness_distinct() {
         for theme in [Theme::Dark, Theme::Sepia, Theme::Light] {
             let rail = theme.timeline_fill_colors();
-            assert!(contrast(rail.played, rail.pending) >= 2.);
-            assert_ne!(rail.retained, rail.queued);
+            assert!(contrast(rail.played, rail.pending) >= 2., "{theme:?} played");
+            for ready in [rail.retained, rail.queued, rail.timed] {
+                assert!(contrast(ready, rail.pending) >= 2., "{theme:?} ready");
+                assert!(contrast(ready, rail.waiting) >= 1.6, "{theme:?} ready versus waiting");
+            }
+            assert_eq!(rail.retained, rail.queued);
+            assert_ne!(rail.retained, rail.played);
             assert_ne!(rail.preparing, rail.waiting);
         }
     }

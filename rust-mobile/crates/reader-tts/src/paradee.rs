@@ -1,15 +1,22 @@
-//! Paradee 1.3's waveform-only ONNX decoder. Word timings must come from an
-//! independent acoustic aligner; this graph does not return token durations.
+//! Paradee 1.3's ONNX decoder. Word timings come from the durations the graph
+//! predicts for its own phonemes.
 use flate2::read::GzDecoder;
 use ort::{session::Session, value::Tensor};
-use std::{collections::HashMap, error::Error, io::Read, path::Path};
-use crate::paradee_frontend::normalize_text;
+use serde::Deserialize;
+use serde_json::value::RawValue;
+use std::{collections::HashMap, error::Error, io::Read, path::Path, sync::Arc};
+use crate::{leokani::WordTiming, lexicon::Lexicon, paradee_frontend::normalize_mapped};
+use crate::model_timing::{Boundaries, PhonemePiece, SpokenAudio, Utterance, load_session, word_source};
 use unicode_categories::UnicodeCategories;
 pub use crate::paradee_frontend::{is_nonverbal, spoken_words};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 pub const SAMPLE_RATE: u32 = 24_000;
 const MAX_PHONEMES: usize = 510;
+/// Frames per phoneme after rounding, as rendered by the decoder.
+const DURATION_TENSOR: &str = "/Cast_output_0";
+/// Samples per duration frame.
+const FRAME: usize = 600;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Speaker {
@@ -27,6 +34,7 @@ pub const SPEAKERS: [Speaker; 8] = [
     speaker("ff_siwis", "Siwis", "fr"), speaker("em_alex", "Alex", "es"),
 ];
 pub const DEFAULT_SPEAKER: Speaker = SPEAKERS[0];
+pub const AMERICAN_DICTIONARIES: [&str; 2] = ["us_gold.json", "us_silver.json"];
 pub const BRITISH_DICTIONARIES: [&str; 2] = ["gb_gold.json", "gb_silver.json"];
 impl Speaker {
     pub fn english(self) -> bool { self.locale.starts_with("en-") }
@@ -35,18 +43,65 @@ impl Speaker {
 pub struct Paradee {
     /// None when only the English pronunciation frontend was loaded.
     session: Option<Session>,
-    vocab: HashMap<String, i64>,
-    gold: serde_json::Map<String, serde_json::Value>,
-    silver: serde_json::Map<String, serde_json::Value>,
+    vocab: Arc<HashMap<String, i64>>,
+    gold: Lexicon,
+    silver: Lexicon,
     fallback: Session,
     fallback_in: HashMap<String, i64>,
     fallback_out: Vec<String>,
-    fallback_words: HashMap<String, String>,
-    fallback_context: HashMap<String, String>,
+    fallback_words: Lexicon,
+    fallback_context: Lexicon,
+    /// Pronunciations already inferred by the fallback model. Names missing
+    /// from the dictionaries recur throughout a book.
+    inferred: HashMap<String, String>,
     numbers: HashMap<String, String>,
     speaker: Speaker,
     speaker_index: i64,
 }
+
+const MAX_INFERRED_WORDS: usize = 4096;
+/// The fallback model's input bound, in characters.
+const MAX_FALLBACK_CHARS: usize = 60;
+
+/// `g2p.json.gz` covers every language; only the speaker's is materialized.
+#[derive(Deserialize)]
+struct FallbackData<'a> {
+    vocab: FallbackVocab,
+    #[serde(borrow)]
+    lexicon: HashMap<&'a str, &'a RawValue>,
+    #[serde(borrow)]
+    numbers: HashMap<&'a str, &'a RawValue>,
+}
+#[derive(Deserialize)]
+struct FallbackVocab { #[serde(rename = "in")] input: Vec<String>, #[serde(rename = "out")] output: Vec<String> }
+#[derive(Deserialize)]
+struct FallbackWords { w: Lexicon, #[serde(default)] c: Lexicon }
+
+/// `Box<dyn Error>` cannot cross the loader threads.
+fn text_error(error: impl std::fmt::Display) -> String { error.to_string() }
+
+fn load_dictionary(path: &Path) -> std::result::Result<Lexicon, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+type Fallback = (FallbackVocab, FallbackWords, HashMap<String, String>);
+fn load_fallback(path: &Path, speaker: Speaker) -> std::result::Result<Fallback, String> {
+    let mut text = String::new();
+    GzDecoder::new(std::fs::File::open(path).map_err(text_error)?).read_to_string(&mut text).map_err(text_error)?;
+    let data: FallbackData = serde_json::from_str(&text).map_err(text_error)?;
+    let words = data.lexicon.get(speaker.locale).ok_or("G2P data lacks this language")?;
+    let words = serde_json::from_str(words.get()).map_err(text_error)?;
+    let numbers = if speaker.english() { HashMap::new() } else {
+        let numbers = data.numbers.get(speaker.locale).ok_or("G2P data lacks this language's numbers")?;
+        serde_json::from_str(numbers.get()).map_err(text_error)?
+    };
+    Ok((data.vocab, words, numbers))
+}
+
+/// One run of phonemes as spoken by a model. Samples under `quiet` at either
+/// end are padding.
+pub(crate) struct Rendered { pub pcm: Vec<f32>, pub boundaries: Option<Boundaries>, pub quiet: f32 }
 
 impl Paradee {
     /// Load the upstream v1.3 config and int8 graph from a local directory.
@@ -71,15 +126,18 @@ impl Paradee {
         if vocab.is_empty() {
             return Err("empty Paradee vocabulary".into());
         }
-        let session = Some(Session::builder()?
-            .with_intra_threads(1)?
-            .commit_from_file(path.join("paradee_int8.onnx"))?);
-        Self::with_session(path, speaker, config, speaker_index, vocab, session)
+        let session = Some(load_session(&path.join("paradee_int8.onnx"), DURATION_TENSOR)?);
+        Self::with_session(path, speaker, speaker_index, vocab, session)
     }
 
     /// Load only the US English Misaki frontend (dictionaries, fallback G2P
     /// and number normalization) for another Kokoro-phoneme decoder.
     pub fn load_english_frontend(path: &Path) -> Result<Self> {
+        Self::load_frontend(path, DEFAULT_SPEAKER)
+    }
+
+    /// The frontend for one English accent, named by any of its speakers.
+    pub fn load_frontend(path: &Path, speaker: Speaker) -> Result<Self> {
         let config: serde_json::Value =
             serde_json::from_slice(&std::fs::read(path.join("config.json"))?)?;
         if config["model_type"] != "paradee" || config["version"] != "1.3" {
@@ -89,46 +147,47 @@ impl Paradee {
         if vocab.is_empty() {
             return Err("empty Paradee vocabulary".into());
         }
-        Self::with_session(path, DEFAULT_SPEAKER, config, 0, vocab, None)
+        Self::with_session(path, speaker, 0, vocab, None)
     }
 
-    fn with_session(path: &Path, speaker: Speaker, _config: serde_json::Value, speaker_index: i64,
+    fn with_session(path: &Path, speaker: Speaker, speaker_index: i64,
         vocab: HashMap<String, i64>, session: Option<Session>) -> Result<Self> {
-        let [gold, silver] = if speaker.english() {
-            let names = if speaker.locale == "en-gb" { BRITISH_DICTIONARIES } else { ["us_gold.json", "us_silver.json"] };
-            let read_dictionary = |name| -> Result<_> {
-                Ok(serde_json::from_slice(&std::fs::read(path.join(name))?)?)
-            };
-            [read_dictionary(names[0])?, read_dictionary(names[1])?]
-        } else { Default::default() };
-        let mut data = String::new();
-        GzDecoder::new(std::fs::File::open(path.join("g2p.json.gz"))?).read_to_string(&mut data)?;
-        let data: serde_json::Value = serde_json::from_str(&data)?;
-        let input: Vec<String> = serde_json::from_value(data["vocab"]["in"].clone())?;
-        let fallback_in = input
-            .into_iter()
-            .enumerate()
-            .map(|(i, s)| (s, i as i64))
-            .collect();
-        let fallback_out = serde_json::from_value(data["vocab"]["out"].clone())?;
-        let lexicon = &data["lexicon"][speaker.locale];
-        let fallback_words = serde_json::from_value(lexicon["w"].clone())?;
-        let (fallback_context, numbers) = if speaker.english() { Default::default() } else {
-            (serde_json::from_value(lexicon["c"].clone())?,
-                serde_json::from_value(data["numbers"][speaker.locale].clone())?)
+        let names = match speaker.locale {
+            "en-us" => Some(AMERICAN_DICTIONARIES),
+            "en-gb" => Some(BRITISH_DICTIONARIES),
+            _ => None,
         };
-        let fallback = Session::builder()?
-            .with_intra_threads(1)?
-            .commit_from_file(path.join("g2p.onnx"))?;
+        // Independent files, parsed concurrently: this is most of a voice's
+        // startup time.
+        let (dictionaries, data, fallback) = std::thread::scope(|scope| {
+            let dictionaries = names.map(|names| names.map(|name| {
+                let path = path.join(name);
+                scope.spawn(move || load_dictionary(&path))
+            }));
+            let data = scope.spawn(|| load_fallback(&path.join("g2p.json.gz"), speaker));
+            let fallback = Session::builder().and_then(|builder| builder.with_intra_threads(1)?
+                .commit_from_file(path.join("g2p.onnx")));
+            let crashed = |_| Err("pronunciation loader stopped unexpectedly".to_string());
+            (dictionaries.map(|threads| threads.map(|thread| thread.join().unwrap_or_else(crashed))),
+                data.join().unwrap_or_else(|_| Err("pronunciation loader stopped unexpectedly".into())), fallback)
+        });
+        let [gold, silver] = match dictionaries {
+            Some([gold, silver]) => [gold?, silver?],
+            None => Default::default(),
+        };
+        let (symbols, words, numbers) = data?;
         Ok(Self {
             session,
-            vocab,
+            vocab: Arc::new(vocab),
             gold,
             silver,
-            fallback,
-            fallback_in,
-            fallback_out,
-            fallback_words, fallback_context, numbers, speaker, speaker_index,
+            fallback: fallback?,
+            fallback_in: symbols.input.into_iter().zip(0..).collect(),
+            fallback_out: symbols.output,
+            fallback_words: words.w,
+            fallback_context: words.c,
+            inferred: HashMap::new(),
+            numbers, speaker, speaker_index,
         })
     }
 
@@ -136,61 +195,72 @@ impl Paradee {
         SAMPLE_RATE
     }
 
-    /// English lexical frontend. Context-dependent Misaki entries use their
-    /// explicit DEFAULT pronunciation; unsupported text is rejected, not dropped.
-    pub fn synthesize(&mut self, text: &str, speed: f32) -> Result<Vec<f32>> {
+    /// Speak one sentence. Context-dependent Misaki entries use their explicit
+    /// DEFAULT pronunciation.
+    pub fn synthesize(&mut self, text: &str, speed: f32) -> Result<SpokenAudio> {
         if !speed.is_finite() || !(0.25..=4.0).contains(&speed) {
             return Err("invalid Paradee speed".into());
         }
+        let mut session = self.session.take().ok_or("Paradee decoder was not loaded")?;
+        let (vocab, speaker_index) = (self.vocab.clone(), self.speaker_index);
+        let result = self.speak_with(text, |phonemes| synthesize_phonemes(&mut session, &vocab, speaker_index, phonemes, speed));
+        self.session = Some(session);
+        result
+    }
+
+    /// Lay a sentence out as phonemes, have `render` speak them, and join the
+    /// results with the timing of each displayed word.
+    pub(crate) fn speak_with(&mut self, text: &str, mut render: impl FnMut(&str) -> Result<Rendered>) -> Result<SpokenAudio> {
         if is_nonverbal(text) {
-            return Ok(vec![0.; SAMPLE_RATE as usize / 20]);
+            return Ok(SpokenAudio { pcm: vec![0.; SAMPLE_RATE as usize / 20], words: Vec::new() });
         }
-        let mut chunks = Vec::new();
-        let mut current = String::new();
-        let phonemes = if self.speaker.english() {
-            self.english_phonemes(text)?
-        } else {
-            self.localized_phonemes(text)?
-        };
-        for pronounced in phonemes {
-            let extra = pronounced.chars().count() + usize::from(!current.is_empty());
-            if extra > MAX_PHONEMES {
+        let mut lines = vec![Utterance::default()];
+        for piece in self.phoneme_pieces(text)? {
+            let count = piece.phonemes.chars().count();
+            if count > MAX_PHONEMES {
                 return Err("word exceeds Paradee token limit".into());
             }
-            if current.chars().count() + extra > MAX_PHONEMES {
-                chunks.push(std::mem::take(&mut current));
+            let used = lines.last().map_or(0, Utterance::characters);
+            if used > 0 && used + 1 + count > MAX_PHONEMES { lines.push(Utterance::default()); }
+            if let Some(line) = lines.last_mut() { line.push(text, &piece); }
+        }
+        if lines[0].phonemes.is_empty() {
+            return Ok(SpokenAudio { pcm: unpronounceable_pause(), words: Vec::new() });
+        }
+        let mut result = SpokenAudio::default();
+        let count = lines.len();
+        for (index, line) in lines.into_iter().enumerate() {
+            let Rendered { pcm: waveform, boundaries, quiet } = render(&line.phonemes)?;
+            let trailing_ms = if index + 1 == count { 180 } else { 55 };
+            let kept = waveform_edges(&waveform, trailing_ms, quiet);
+            let offset = result.pcm.len();
+            for (tokens, source) in line.words {
+                let Some(span) = boundaries.as_ref().and_then(|boundaries| boundaries.span(&tokens)) else { break; };
+                let samples = offset + span.start.max(kept.start) - kept.start
+                    ..offset + span.end.min(kept.end).saturating_sub(kept.start);
+                if samples.is_empty() { continue; }
+                match result.words.last_mut() {
+                    // A long expansion split between two model inputs.
+                    Some(word) if source.start < word.source_bytes.end => {
+                        word.source_bytes.end = word.source_bytes.end.max(source.end);
+                        word.samples.end = samples.end;
+                    }
+                    _ => result.words.push(WordTiming { source_bytes: source, samples }),
+                }
             }
-            if !current.is_empty() {
-                current.push(' ');
-            }
-            current.push_str(&pronounced);
-        }
-        if !current.is_empty() {
-            chunks.push(current);
-        }
-        if chunks.is_empty() {
-            return Err("empty Paradee text".into());
-        }
-        let mut result = Vec::new();
-        let chunk_count = chunks.len();
-        for (index, chunk) in chunks.into_iter().enumerate() {
-            let waveform = self.synthesize_phonemes(&chunk, speed)?;
-            let trailing_ms = if index + 1 == chunk_count { 180 } else { 55 };
-            result.extend_from_slice(compact_waveform_edges(&waveform, trailing_ms));
+            result.pcm.extend_from_slice(&waveform[kept]);
         }
         Ok(result)
     }
 
-    /// Misaki phonemes for each normalized whitespace-separated piece.
-    pub fn english_phoneme_pieces(&mut self, text: &str) -> Result<Vec<String>> {
-        if !self.speaker.english() {
-            return Err("Paradee frontend is not English".into());
-        }
-        self.english_phonemes(text)
+    /// Misaki phonemes for each whitespace-separated piece that has a sound or
+    /// a pause, with the displayed word it came from.
+    pub fn phoneme_pieces(&mut self, text: &str) -> Result<Vec<PhonemePiece>> {
+        if self.speaker.english() { self.english_phonemes(text) } else { self.localized_phonemes(text) }
     }
 
-    fn english_phonemes(&mut self, text: &str) -> Result<Vec<String>> {
-        let normalized = normalize_text(text)?;
+    fn english_phonemes(&mut self, text: &str) -> Result<Vec<PhonemePiece>> {
+        let (normalized, steps) = normalize_mapped(text)?;
         let pieces: Vec<&str> = normalized.split_whitespace().collect();
         let mut phonemes = Vec::with_capacity(pieces.len());
         for piece in &pieces {
@@ -206,23 +276,36 @@ impl Paradee {
                 }
             }
         }
-        Ok(phonemes)
+        // Brackets and lone quotes are pieces without any sound.
+        Ok(pieces.into_iter().zip(phonemes).filter(|(_, phonemes)| !phonemes.is_empty()).map(|(piece, phonemes)| {
+            let start = piece.as_ptr() as usize - normalized.as_ptr() as usize;
+            let first = steps.partition_point(|&(output, _)| output <= start).saturating_sub(1);
+            let end = steps.partition_point(|&(output, _)| output < start + piece.len());
+            let source = piece.contains(char::is_alphabetic).then(|| steps[first].1..steps[end].1)
+                .and_then(|span| word_source(text, span));
+            PhonemePiece { phonemes, source }
+        }).collect())
     }
 
-    fn localized_phonemes(&mut self, text: &str) -> Result<Vec<String>> {
-        let text: String = text.chars().filter_map(|c| Some(match c {
-            '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{feff}' => return None,
-            '०'..='९' => char::from_u32(c as u32 - '०' as u32 + '0' as u32)?,
-            '«' => '“', '»' => '”', '।' | '॥' => '.',
-            c => c,
-        })).collect();
-        let pieces: Vec<_> = text.split_whitespace().map(|raw| {
+    fn localized_phonemes(&mut self, text: &str) -> Result<Vec<PhonemePiece>> {
+        // Each displayed word with its cleaned spelling and source.
+        let raw: Vec<(String, std::ops::Range<usize>)> = text.split_whitespace().map(|raw| {
+            let start = raw.as_ptr() as usize - text.as_ptr() as usize;
+            let cleaned = raw.chars().filter_map(|c| Some(match c {
+                '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{feff}' => return None,
+                '०'..='९' => char::from_u32(c as u32 - '०' as u32 + '0' as u32)?,
+                '«' => '“', '»' => '”', '।' | '॥' => '.',
+                c => c,
+            })).collect();
+            (cleaned, start..start + raw.len())
+        }).filter(|(cleaned, _): &(String, _)| !cleaned.is_empty()).collect();
+        let pieces: Vec<_> = raw.iter().map(|(raw, source)| {
             let word = raw.trim_matches(|c: char| c.is_punctuation() || c.is_symbol());
             let offset = raw.find(word).unwrap_or(0);
-            (&raw[..offset], word, &raw[offset + word.len()..])
+            (&raw[..offset], word, &raw[offset + word.len()..], source)
         }).collect();
         let mut output = Vec::with_capacity(pieces.len());
-        for (i, &(leading, word, trailing)) in pieces.iter().enumerate() {
+        for (i, &(leading, word, trailing, source)) in pieces.iter().enumerate() {
             let before = leading.is_empty().then(|| i.checked_sub(1).and_then(|j| pieces.get(j))
                 .filter(|piece| piece.2.is_empty()).and_then(|piece| piece.1.chars().next_back())).flatten();
             let after = trailing.is_empty().then(|| pieces.get(i + 1).filter(|piece| piece.0.is_empty())
@@ -250,7 +333,8 @@ impl Paradee {
             let mut phonemes: String = leading.chars().filter(|&c| supported(c)).collect();
             phonemes.extend(spoken.chars().filter(|&c| supported(c)));
             phonemes.extend(trailing.chars().filter(|&c| supported(c)));
-            if !phonemes.is_empty() { output.push(phonemes); }
+            let source = (!spoken.is_empty()).then(|| word_source(text, source.clone())).flatten();
+            if !phonemes.is_empty() { output.push(PhonemePiece { phonemes, source }); }
         }
         Ok(output)
     }
@@ -298,45 +382,43 @@ impl Paradee {
                 continue;
             }
             if !word.is_empty() {
-                out.push_str(&self.english_word(&word)?);
+                out.push_str(&self.english_token(&word)?);
                 word.clear();
             }
-            match ch {
-                ' ' => (),
-                '0'..='9' => return Err("Paradee English numeric normalization unavailable".into()),
-                '“' | '”' | '‘' | '’' => out.push('"'),
-                '(' | ')' | '[' | ']' => (),
-                c if self.vocab.contains_key(&c.to_string()) => out.push(c),
-                _ => return Err(format!("unsupported Paradee text character {ch:?}").into()),
+            // `normalize_text` has already turned spoken symbols into words;
+            // anything else outside the vocabulary has no sound.
+            if self.vocab.contains_key(ch.encode_utf8(&mut [0; 4]) as &str) && !matches!(ch, ' ' | '(' | ')') {
+                out.push(ch);
             }
         }
         Ok(out)
     }
 
-    fn english_word(&mut self, word: &str) -> Result<String> {
+    /// Pronounce letters and apostrophes. An apostrophe at either edge may
+    /// belong to the word ("'tis", "o'") or be a quotation mark, so prefer the
+    /// longest spelling the dictionaries know.
+    fn english_token(&mut self, token: &str) -> Result<String> {
+        for word in [token, token.trim_end_matches('\''), token.trim_start_matches('\''), token.trim_matches('\'')] {
+            if let Some(phonemes) = self.known_word(word) { return Ok(phonemes.to_owned()); }
+        }
+        let word = token.trim_matches('\'');
+        if word.is_empty() { return Ok(String::new()); }
+        let letters: Vec<char> = word.chars().collect();
+        letters.chunks(MAX_FALLBACK_CHARS)
+            .map(|part| self.fallback_word(&part.iter().collect::<String>(), '#', '#')).collect()
+    }
+
+    fn known_word(&self, word: &str) -> Option<&str> {
         let lower = word.to_lowercase();
-        if lower == "the" {
-            return Ok("ðə".into());
+        match lower.as_str() {
+            "" => return None,
+            "the" => return Some("ðə"),
+            "a" => return Some("ɐ"),
+            "an" => return Some("ɐn"),
+            _ => (),
         }
-        if lower == "a" {
-            return Ok("ɐ".into());
-        }
-        if lower == "an" {
-            return Ok("ɐn".into());
-        }
-        for dictionary in [&self.gold, &self.silver] {
-            if let Some(entry) = dictionary.get(word).or_else(|| dictionary.get(&lower)) {
-                if let Some(value) = entry
-                    .as_str()
-                    .or_else(|| entry.get("DEFAULT").and_then(|v| v.as_str()))
-                {
-                    if !value.is_empty() {
-                        return Ok(value.to_owned());
-                    }
-                }
-            }
-        }
-        self.fallback_word(word, '#', '#')
+        [&self.gold, &self.silver].into_iter()
+            .find_map(|dictionary| dictionary.get(word).or_else(|| dictionary.get(&lower)).filter(|v| !v.is_empty()))
     }
 
     fn fallback_word(&mut self, word: &str, before: char, after: char) -> Result<String> {
@@ -345,10 +427,11 @@ impl Paradee {
         let after = after.to_lowercase().to_string();
         let context = format!("{word}\t{before}\t{after}");
         if let Some(value) = self.fallback_context.get(&context)
-            .or_else(|| self.fallback_words.get(word)).or_else(|| self.fallback_words.get(&lower)) {
-            return Ok(value.clone());
+            .or_else(|| self.fallback_words.get(word)).or_else(|| self.fallback_words.get(&lower))
+            .or_else(|| self.inferred.get(&context).map(String::as_str)) {
+            return Ok(value.to_owned());
         }
-        if lower.chars().count() > 60 {
+        if lower.chars().count() > MAX_FALLBACK_CHARS {
             return Err("Paradee fallback word exceeds 60 characters".into());
         }
         let lookup = |s: &str| {
@@ -382,56 +465,74 @@ impl Paradee {
             }
             last = id;
         }
-        if result.is_empty() {
+        // Letters from another script can yield nothing; the rest of the
+        // sentence is still worth reading.
+        if result.is_empty() && !self.speaker.english() {
             return Err("Paradee G2P returned no phonemes".into());
         }
+        if self.inferred.len() >= MAX_INFERRED_WORDS { self.inferred.clear(); }
+        self.inferred.insert(context, result.clone());
         Ok(result)
     }
-
-    /// Synthesize already-normalized misaki phonemes. Reject unsupported
-    /// characters and oversize utterances instead of silently truncating text.
-    fn synthesize_phonemes(&mut self, phonemes: &str, speed: f32) -> Result<Vec<f32>> {
-        let ids = token_ids(&self.vocab, phonemes)?;
-        let count = ids.len();
-        let session = self.session.as_mut().ok_or("Paradee decoder was not loaded")?;
-        let outputs = session.run(ort::inputs![
-            "input_ids" => Tensor::from_array(([1usize, count], ids))?,
-            "speed" => Tensor::from_array(([1usize], vec![speed]))?,
-            "voice" => Tensor::from_array(([1usize], vec![self.speaker_index]))?,
-        ])?;
-        let (shape, samples) = outputs
-            .get("waveform")
-            .ok_or("missing Paradee waveform")?
-            .try_extract_tensor::<f32>()?;
-        if shape.len() != 2
-            || shape[0] != 1
-            || samples.is_empty()
-            || samples.len() > 10_000_000
-            || samples.iter().any(|x| !x.is_finite())
-        {
-            return Err("invalid Paradee waveform".into());
-        }
-        Ok(samples.to_vec())
-    }
 }
+
+/// Synthesize already-normalized misaki phonemes. Reject unsupported
+/// characters and oversize utterances instead of silently truncating text.
+fn synthesize_phonemes(session: &mut Session, vocab: &HashMap<String, i64>, speaker_index: i64, phonemes: &str, speed: f32) -> Result<Rendered> {
+    let ids = token_ids(vocab, phonemes)?;
+    let count = ids.len();
+    let outputs = session.run(ort::inputs![
+        "input_ids" => Tensor::from_array(([1usize, count], ids))?,
+        "speed" => Tensor::from_array(([1usize], vec![speed]))?,
+        "voice" => Tensor::from_array(([1usize], vec![speaker_index]))?,
+    ])?;
+    let (shape, samples) = outputs
+        .get("waveform")
+        .ok_or("missing Paradee waveform")?
+        .try_extract_tensor::<f32>()?;
+    if shape.len() != 2
+        || shape[0] != 1
+        || samples.is_empty()
+        || samples.len() > 10_000_000
+        || samples.iter().any(|x| !x.is_finite())
+    {
+        return Err("invalid Paradee waveform".into());
+    }
+    // Use the durations only if they account for the rendered audio.
+    let boundaries = outputs.get(DURATION_TENSOR).and_then(|value| value.try_extract_tensor::<i64>().ok())
+        .and_then(|(_, frames)| {
+            let mut boundaries = Boundaries::new(FRAME);
+            (frames.len() == count && boundaries.extend(frames) && boundaries.end() == samples.len()).then_some(boundaries)
+        });
+    Ok(Rendered { pcm: samples.to_vec(), boundaries, quiet: QUIET_WAVEFORM_THRESHOLD })
+}
+
+/// A sentence with letters but no pronunciation (such as an unsupported
+/// script) is passed over with a short pause instead of ending playback.
+pub(crate) fn unpronounceable_pause() -> Vec<f32> { vec![0.; SAMPLE_RATE as usize / 4] }
 
 /// Maximum magnitude of Paradee's quiet waveform padding.
 pub const QUIET_WAVEFORM_THRESHOLD: f32 = 0.0005;
 
-/// Keep context for the acoustic aligner and a sentence pause while removing
-/// the model's excess leading and trailing near-silence. Alignment runs on
-/// this same PCM, so word times use the trimmed waveform's clock.
+/// Keep a short lead-in and a sentence pause while removing the model's excess
+/// leading and trailing near-silence. Alignment runs on this same PCM, so word
+/// times use the trimmed waveform's clock.
+#[cfg(any(feature = "kale", test))]
 pub(crate) fn compact_waveform_edges(samples: &[f32], trailing_ms: usize) -> &[f32] {
+    &samples[waveform_edges(samples, trailing_ms, QUIET_WAVEFORM_THRESHOLD)]
+}
+
+fn waveform_edges(samples: &[f32], trailing_ms: usize, quiet: f32) -> std::ops::Range<usize> {
     const SAMPLES_PER_MS: usize = SAMPLE_RATE as usize / 1000;
-    let audible = |sample: &f32| sample.abs() >= QUIET_WAVEFORM_THRESHOLD;
-    let Some(first) = samples.iter().position(audible) else { return samples };
+    let audible = |sample: &f32| sample.abs() >= quiet;
+    let Some(first) = samples.iter().position(audible) else { return 0..samples.len() };
     let last = samples.iter().rposition(audible).unwrap_or(first);
     let start = first.saturating_sub(80 * SAMPLES_PER_MS);
     let end = (last + 1 + trailing_ms * SAMPLES_PER_MS).min(samples.len());
-    &samples[start..end]
+    start..end
 }
 
-fn token_ids(vocab: &HashMap<String, i64>, phonemes: &str) -> Result<Vec<i64>> {
+pub(crate) fn token_ids(vocab: &HashMap<String, i64>, phonemes: &str) -> Result<Vec<i64>> {
     let mut ids = vec![0];
     for ch in phonemes.chars() {
         let key = ch.to_string();
@@ -454,6 +555,7 @@ fn token_ids(vocab: &HashMap<String, i64>, phonemes: &str) -> Result<Vec<i64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paradee_frontend::normalize_text;
     #[test]
     fn compacts_only_outer_quiet_pcm_and_retains_alignment_context() {
         let mut waveform = vec![0.0001; 24_000];
@@ -472,7 +574,7 @@ mod tests {
             "It's forty two point zero five percent  —  okay."
         );
         assert_eq!(normalize_text("12th, 21st, 1,002nd").unwrap(), "twelfth, twenty first, one thousand second");
-        assert!(normalize_text("12nd").is_err());
+        assert_eq!(normalize_text("12nd").unwrap(), "twelfth");
         assert_eq!(normalize_text("• One & two").unwrap().trim(), "One  and  two");
         assert_eq!(normalize_text("007").unwrap(), "zero zero seven");
     }
@@ -487,13 +589,126 @@ mod tests {
             "He paid twelve dollars and fifty cents, then one dollar and five cents.");
         assert_eq!(normalize_text("£3 or €1,200 or $2.5 million.").unwrap(),
             "three pounds or one thousand two hundred euros or two point five million dollars.");
-        assert_eq!(normalize_text("$ and $x").unwrap(), "$ and $x");
+        assert_eq!(spaced("the $ and £ signs"), "the dollar and pound signs");
         let text = "He paid $12.50 in 1969.";
         let words = spoken_words(text).unwrap();
         assert_eq!(words.iter().map(|w| w.spoken.as_str()).collect::<Vec<_>>(),
             ["he", "paid", "twelve", "dollars", "and", "fifty", "cents", "in", "nineteen", "sixty", "nine"]);
         assert_eq!(&text[words[2].source.clone()], "$12.50");
         assert_eq!(words[2].source, words[6].source);
+    }
+
+    fn spaced(text: &str) -> String {
+        normalize_text(text).unwrap().split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn numbers_attached_to_letters_are_read() {
+        for (text, spoken) in [
+            ("a 9mm automatic", "a nine millimeters automatic"),
+            ("4x4 cruisers", "four by four cruisers"),
+            ("the mid-’90s.", "the mid 'nineties."),
+            ("2ndly, the tide; 4thly, a view", "secondly, the tide; fourthly, a view"),
+            ("number BN20197F.", "number B N two zero one nine seven F."),
+            ("www.3body.net", "www dot three body dot net"),
+            ("1L, 1R, 2A", "one L, one R, two eh"),
+            ("a 3D map and B52s", "a three D map and B fifty twos"),
+            ("COVID19", "COVID nineteen"),
+            ("2.5km at 60mph", "two point five kilometers at sixty miles per hour"),
+            ("1ft by 6ft", "one foot by six feet"),
+            ("two 747s", "two seven hundred forty sevens"),
+            ("at 10:30, 9:05am and 10:00 p.m.", "at ten thirty, nine oh five eh M and ten P M."),
+            ("14:00 and John 3:16", "fourteen hundred and John three sixteen"),
+            ("1,23 and 1234,567", "one,twenty three and one thousand two hundred thirty four,five hundred sixty seven"),
+            ("99999999999999999999", "nine nine nine nine nine nine nine nine nine nine nine nine nine nine nine nine nine nine nine nine"),
+            ("$99999999999999999999", "nine nine nine nine nine nine nine nine nine nine nine nine nine nine nine nine nine nine nine nine dollars"),
+            ("¥500", "five hundred yen"),
+        ] { assert_eq!(spaced(text), spoken, "{text}"); }
+    }
+
+    #[test]
+    fn symbols_become_words_or_disappear() {
+        for (text, spoken) in [
+            ("Project Gutenberg™ works", "Project Gutenberg works"),
+            ("Tor® is", "Tor is"),
+            ("[EBook #521]", "[EBook number five hundred twenty one]"),
+            ("longitude 135° E", "longitude one hundred thirty five degrees E"),
+            ("20°C today", "twenty degrees Celsius today"),
+            ("138° 48’ E", "one hundred thirty eight degrees forty eight' E"),
+            ("Prologue · Azoth", "Prologue , Azoth"),
+            ("syl·la·ble", "syllable"),
+            (">Adjust to three.", "Adjust to three."),
+            ("2.725±0.002K", "two point seven two five plus or minus zero point zero zero two K"),
+            ("me@macmillan.com", "me at macmillan dot com"),
+            ("“C:\\>” prompt", "\"C: \" prompt"),
+            ("two + two = four", "two plus two equals four"),
+            ("=====", ""),
+            ("a note.¹²", "a note."),
+            ("40 m² of H₂O", "forty square meters of H two O"),
+            ("2½ cups, ¾ full", "two and one half cups, three quarters full"),
+            ("co\u{ad}operate\u{200b}", "cooperate"),
+            ("ﬁre 🔥 ♪", "fire"),
+            ("−5 and x − y", "minus five and x y"),
+        ] { assert_eq!(spaced(text), spoken, "{text}"); }
+    }
+
+    #[test]
+    fn abbreviations_numerals_and_notation_are_said_in_full() {
+        for (text, spoken) in [
+            ("Chapter IV begins Part II.", "Chapter four begins Part two."),
+            ("Louis XIV and Henry VIII met.", "Louis the fourteenth and Henry the eighth met."),
+            ("World War II ended", "World War two ended"),
+            ("Henry V. Miller and I. Newton", "Henry V Miller and I Newton"),
+            ("The part I played, and I will.", "The part I played, and I will."),
+            ("the CD, the DVD and MIX", "the C D, the D V D and MIX"),
+            ("Dr. Smith saw Capt. Hook on Baker St. today.", "Doctor Smith saw Captain Hook on Baker Street today."),
+            ("St. John lives", "Saint John lives"),
+            ("See Fig. 2, pp. 12–15 and vol. III.", "See figure two, pages twelve to fifteen and volume three."),
+            ("He said no. Then he left.", "He said no. Then he left."),
+            ("Bring tea, e.g. mint, etc.", "Bring tea, for example mint, et cetera."),
+            ("in the U.S. and at 5 p.m.", "in the U S and at five P M."),
+            ("from 1914–1918, ages 3-4", "from nineteen fourteen to nineteen eighteen, ages three to four"),
+            ("a well-known 20-year-old", "a well known twenty year old"),
+            ("Section 3.2.1", "Section three point two point one"),
+            ("on 2020-12-25", "on December twenty fifth, twenty twenty"),
+            ("call 555-1234", "call five five five, one two three four"),
+            ("and/or 1/2 cup, 24/7", "and or one half cup, twenty four seven"),
+            ("at 60 km/h or 9.8 m/s²", "at sixty kilometers per hour or nine point eight meters per second squared"),
+            ("He is 5'6\" tall", "He is five foot six tall"),
+            ("5 in the morning", "five in the morning"),
+            ("see example.com now", "see example dot com now"),
+            ("$5m and £3.2bn", "five million dollars and three point two billion pounds"),
+            ("x² + 10⁶", "x squared plus ten to the sixth"),
+            ("x ≤ π", "x less than or equal to pi"),
+            ("a .5 lead", "a point five lead"),
+        ] { assert_eq!(spaced(text), spoken, "{text}"); }
+    }
+
+    #[test]
+    fn readings_that_depend_on_their_neighbors_still_find_their_source() {
+        let text = "Then Henry VIII saw pp. 12–15.";
+        let words = spoken_words(text).unwrap();
+        let of = |spoken: &str| &text[words.iter().find(|word| word.spoken == spoken).unwrap().source.clone()];
+        assert_eq!(of("henry"), "Henry");
+        assert_eq!(of("eighth"), "VIII");
+        assert_eq!(of("pages"), "pp");
+        assert_eq!(of("twelve"), "12");
+        assert_eq!(of("fifteen"), "15");
+        // Silenced ranges leave runs of spaces, which must not add a pause.
+        assert_eq!(normalize_text("the word   , next").unwrap(), normalize_text("the word, next").unwrap());
+    }
+
+    #[test]
+    fn expanded_readings_keep_their_source_words() {
+        for text in ["He kept a 9mm at 10:30.", "“‘More pronounced,’” she said.", "Bill #1 was 1R.", "It was 135° E.", "Smørrebrød & œuvre"] {
+            let words = spoken_words(text).unwrap();
+            assert!(words.iter().all(|word| text.is_char_boundary(word.source.start) && text.is_char_boundary(word.source.end)));
+            assert!(words.windows(2).all(|pair| pair[0].source.start <= pair[1].source.start), "{text}");
+        }
+        let text = "He kept a 9mm.";
+        let words = spoken_words(text).unwrap();
+        assert_eq!(words[3].spoken, "nine");
+        assert!(text[words[4].source.clone()].contains("9mm"));
     }
 
     #[test]
@@ -530,5 +745,28 @@ mod tests {
         assert_eq!(words[0].spoken, "cafe");
         assert_eq!(&text[words[0].source.clone()], "Café");
         assert_eq!(&text[words[1].source.clone()], "tea");
+    }
+
+    /// Requires PARADEE_MODEL_DIR and ORT_DYLIB_PATH.
+    #[test]
+    #[ignore = "requires Paradee and ONNX Runtime"]
+    fn every_language_times_its_own_words() {
+        let dir = std::path::PathBuf::from(std::env::var_os("PARADEE_MODEL_DIR").expect("PARADEE_MODEL_DIR"));
+        for speaker in SPEAKERS {
+            let (text, count) = match speaker.locale {
+                "hi" => ("यह एक सुंदर दिन है।", 5),
+                "fr" => ("La mer est calme ce soir.", 6),
+                "en-us" | "en-gb" => ("In 1984 she paid $5 for it.", 7),
+                _ => ("El mar está tranquilo esta noche.", 6),
+            };
+            let mut voice = Paradee::load_speaker(&dir, speaker).unwrap();
+            for speed in [0.75, 1., 1.5] {
+                let speech = voice.synthesize(text, speed).unwrap();
+                let shown: Vec<&str> = speech.words.iter().map(|word| &text[word.source_bytes.clone()]).collect();
+                assert_eq!(shown.len(), count, "{} {speed} {shown:?}", speaker.id);
+                assert!(speech.words.windows(2).all(|pair| pair[0].samples.end <= pair[1].samples.start), "{}", speaker.id);
+                assert!(speech.words.iter().all(|word| word.samples.start < word.samples.end && word.samples.end <= speech.pcm.len()));
+            }
+        }
     }
 }

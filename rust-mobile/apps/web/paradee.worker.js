@@ -37,7 +37,7 @@ async function load(report) {
     report({ phase: 'loading', file: 'Paradee voice', loaded: 2, total: 3 });
     const voice = await ort.InferenceSession.create(new URL('paradee_int8.onnx', assets).href, options);
     const fallbackIds = new Map(data.vocab.in.map((name, i) => [name, BigInt(i)]));
-    return { core, ort, voice, g2p, fallbackIds, fallbackTokens: data.vocab.out,
+    return { core, ort, voice, g2p, inferred: new Map(), fallbackIds, fallbackTokens: data.vocab.out,
       fallbackWords: data.lexicon['en-us'].w, vocab: config.vocab, dictionaries: [gold, silver] };
   } catch (error) {
     await g2p.release();
@@ -46,6 +46,8 @@ async function load(report) {
 }
 
 const lookup = (dictionary, key) => Object.hasOwn(dictionary, key) ? dictionary[key] : undefined;
+const MAX_FALLBACK_CHARS = 60;
+const MAX_INFERRED_WORDS = 4096;
 
 async function runModel(session, inputs, read) {
   let outputs;
@@ -58,7 +60,25 @@ async function runModel(session, inputs, read) {
   }
 }
 
-async function pronounce(engine, word) {
+// Mirrors `english_token` in reader-tts. An apostrophe at either edge may belong
+// to the word ("'tis", "o'") or be a quotation mark, so prefer the longest
+// spelling the dictionaries know.
+async function pronounce(engine, token) {
+  const open = token.replace(/^'+/, '');
+  const word = open.replace(/'+$/, '');
+  for (const spelling of [token, token.replace(/'+$/, ''), open, word]) {
+    const known = spelling && knownWord(engine, spelling);
+    if (known) return known;
+  }
+  const letters = [...word];
+  let result = '';
+  for (let at = 0; at < letters.length; at += MAX_FALLBACK_CHARS) {
+    result += await inferWord(engine, letters.slice(at, at + MAX_FALLBACK_CHARS).join(''));
+  }
+  return result;
+}
+
+function knownWord(engine, word) {
   const lower = word.toLowerCase();
   if (lower === 'a') return 'ɐ';
   if (lower === 'an') return 'ɐn';
@@ -68,18 +88,25 @@ async function pronounce(engine, word) {
     const pronunciation = typeof entry === 'string' ? entry : entry?.DEFAULT;
     if (pronunciation) return pronunciation;
   }
+}
+
+async function inferWord(engine, word) {
+  const lower = word.toLowerCase();
   const fallback = lookup(engine.fallbackWords, word) ?? lookup(engine.fallbackWords, lower);
   if (fallback !== undefined) return fallback;
-  const characters = [...lower];
-  if (characters.length > 60) throw new Error('English fallback word exceeds 60 characters');
-  const ids = ['<en-us>', '#', '<s1>', ...characters, '<s2>', '#'].map(character => {
-    const id = engine.fallbackIds.get(character);
-    if (id === undefined) throw new Error(`Unsupported English G2P character ${JSON.stringify(character)}`);
+  const inferred = engine.inferred.get(lower);
+  if (inferred !== undefined) return inferred;
+  const unknown = engine.fallbackIds.get('<unk>');
+  const ids = ['<en-us>', '#', '<s1>', ...lower, '<s2>', '#'].map(character => {
+    const id = engine.fallbackIds.get(character) ?? unknown;
+    if (id === undefined) throw new Error('Incompatible English G2P vocabulary');
     return id;
   });
   const dims = [1, ids.length];
   const { ort, g2p } = engine;
-  return runModel(g2p, {
+  // Letters from another script can yield nothing; the rest of the sentence is
+  // still worth reading.
+  const spoken = await runModel(g2p, {
     chars: new ort.Tensor('int64', BigInt64Array.from(ids), dims),
     pad: new ort.Tensor('bool', new Uint8Array(ids.length), dims),
   }, outputs => {
@@ -94,9 +121,11 @@ async function pronounce(engine, word) {
       }
       previous = token;
     }
-    if (!result) throw new Error('English G2P returned no phonemes');
     return result;
   });
+  if (engine.inferred.size >= MAX_INFERRED_WORDS) engine.inferred.clear();
+  engine.inferred.set(lower, spoken);
+  return spoken;
 }
 
 async function phonemize(engine, piece) {
@@ -110,10 +139,9 @@ async function phonemize(engine, piece) {
       result += await pronounce(engine, word);
       word = '';
     }
-    if (' ()[]'.includes(character)) continue;
-    const token = '“”‘’'.includes(character) ? '"' : character;
-    if (lookup(engine.vocab, token) === undefined) throw new Error(`Unsupported Paradee text character ${JSON.stringify(character)}`);
-    result += token;
+    // Normalization has already turned spoken symbols into words; anything
+    // else outside the vocabulary has no sound.
+    if (!' ()'.includes(character) && lookup(engine.vocab, character) !== undefined) result += character;
   }
   return result;
 }
@@ -130,6 +158,8 @@ async function* tokenChunks(engine, text) {
       if (!Number.isSafeInteger(id)) throw new Error(`Unsupported Paradee phoneme ${JSON.stringify(symbol)}`);
       return BigInt(id);
     });
+    // Brackets and lone quotes are pieces without any sound.
+    if (!ids.length) { phonemes = next; continue; }
     const space = current.length > 0 ? 1 : 0;
     if (ids.length + space > MAX_PHONEMES) throw new Error('Word exceeds Paradee token limit');
     if (current.length + ids.length + space > MAX_PHONEMES) {
@@ -160,7 +190,9 @@ async function* synthesize(text, speedPercent, report) {
   const normalized = engine.core.paradee_normalized_text(text);
   if (!normalized) { yield new Float32Array(SAMPLE_RATE / 20); return; }
   const { ort, voice } = engine;
+  let spoken = false;
   for await (const { ids, trailing } of tokenChunks(engine, normalized)) {
+    spoken = true;
     yield await runModel(voice, {
       input_ids: new ort.Tensor('int64', BigInt64Array.from(ids), [1, ids.length]),
       speed: new ort.Tensor('float32', Float32Array.of(speedPercent / 100), [1]),
@@ -173,6 +205,8 @@ async function* synthesize(text, speedPercent, report) {
       return compactEdges(pcm, trailing);
     });
   }
+  // Text no voice can pronounce reads as a short pause, not an error.
+  if (!spoken) yield new Float32Array(SAMPLE_RATE / 4);
 }
 
 const streams = new Map();

@@ -44,6 +44,9 @@ mod page_indicator;
 mod chapter_seek;
 #[path = "../../android/src/search_context.rs"]
 mod search_context;
+#[path = "../../android/src/reading_layout.rs"]
+#[allow(dead_code)]
+mod reading_layout;
 #[path = "../../android/src/format_plan.rs"]
 mod format_plan;
 mod espeak_bundle;
@@ -52,6 +55,8 @@ mod audio_smoke;
 mod playback_status;
 #[path = "../../android/src/reading_follow.rs"]
 mod reading_follow;
+#[path = "../../android/src/follow_scroll.rs"]
+mod follow_scroll;
 #[path = "../../android/src/keyboard_shortcuts.rs"]
 mod keyboard_shortcuts;
 #[path = "../../android/src/player_icons.rs"]
@@ -67,7 +72,7 @@ use reader_library::{BookEntry, BookFormat, Library, Progress, ProgressPreview};
 use reader_library::web_appearance::{self, WebAppearance, WebFollow, WebPlayback, WebVoice};
 use reader_search::SearchIndex;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, HashMap},
     ops::Range,
     path::PathBuf,
     rc::Rc,
@@ -104,10 +109,7 @@ fn register_reader_fonts(cx: &App) -> (Option<&'static str>, Option<&'static str
       (interface_ok && names.iter().any(|name| name == "DM Sans")).then_some("DM Sans") )
 }
 
-struct FormatRange {
-    range: Range<usize>,
-    kind: String,
-}
+use reading_layout::FormatRange;
 
 fn overlay_pending_progress(entries: &mut [BookEntry], pending: Option<(String, Progress)>) {
     if let Some((id, progress)) = pending {
@@ -214,6 +216,7 @@ enum ReadingBlock {
         sentences: Vec<(Range<usize>, usize)>,
         kind: Option<String>,
         level: Option<u8>,
+        indent: usize,
         chapter_heading: bool,
     },
     Image {
@@ -304,6 +307,9 @@ fn reading_blocks(chapter: &Chapter) -> Vec<ReadingBlock> {
     let mut ranges = Vec::new();
     let mut kind = None;
     let mut level = None;
+    let after_line = std::cell::Cell::new(false);
+    let indent = std::cell::Cell::new(0);
+    let continues = std::cell::Cell::new(false);
     let flush = |blocks: &mut Vec<ReadingBlock>,
                  text: &mut String,
                  formats: &mut Vec<FormatRange>,
@@ -314,6 +320,11 @@ fn reading_blocks(chapter: &Chapter) -> Vec<ReadingBlock> {
             let formatting = format_plan::FormatPlan::new(
                 text.len(), formats.iter().map(|f| (&f.range, f.kind.as_str())),
             );
+            let line = reading_layout::is_line(text, formats, kind.as_deref());
+            if (line && after_line.get()) || continues.get() {
+                if let Some(ReadingBlock::Text { kind, .. }) = blocks.last_mut() { *kind = Some(reading_layout::LINE.into()); }
+            }
+            after_line.set(line);
             formats.clear();
             let chapter_heading = duplicate_title && blocks.is_empty()
                 && kind.as_deref() == Some("heading") && *text == chapter.title;
@@ -323,6 +334,7 @@ fn reading_blocks(chapter: &Chapter) -> Vec<ReadingBlock> {
                 sentences: std::mem::take(ranges),
                 kind: kind.take(),
                 level: level.take(),
+                indent: indent.take(),
                 chapter_heading,
             });
         }
@@ -345,6 +357,8 @@ fn reading_blocks(chapter: &Chapter) -> Vec<ReadingBlock> {
         }
         if duplicate_title && index == 0 { continue; }
         if text.is_empty() {
+            indent.set(chapter.indent(sentence));
+            continues.set(chapter.continues_lines(sentence));
             kind = sentence.block_type.clone();
             level = sentence.block_level;
         } else {
@@ -353,6 +367,7 @@ fn reading_blocks(chapter: &Chapter) -> Vec<ReadingBlock> {
         let start = text.len();
         text.push_str(&sentence.text);
         ranges.push((start..text.len(), index));
+        if sentence.is_silent() { formats.push(FormatRange { range: start..text.len(), kind: "quiet".into() }); }
         for f in &sentence.formatting {
             if f.start_index < f.end_index
                 && f.end_index <= sentence.text.len()
@@ -387,7 +402,7 @@ fn paragraph_highlights(
     selected: Option<Range<usize>>,
     active: Option<Range<usize>>,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
-    paragraph_highlights_for_theme(formatting, selected, active, &[], reader_theme::Theme::Dark, false, 1., false)
+    paragraph_highlights_for_theme(formatting, selected, active, &[], reader_theme::Theme::Dark, 1., false)
 }
 
 fn paragraph_highlights_for_theme(
@@ -396,11 +411,10 @@ fn paragraph_highlights_for_theme(
     active: Option<Range<usize>>,
     backgrounds: &[(Range<usize>, u32)],
     theme: reader_theme::Theme,
-    asr_aligned: bool,
     active_opacity: f32,
     playback_active: bool,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
-    use format_plan::{BOLD, ITALIC, UNDERLINE, WordPaint};
+    use format_plan::{BOLD, ITALIC, NOTE, QUIET, UNDERLINE, WordPaint};
     let mut highlights = Vec::new();
     // Keep the idle selection visible. During playback match the reader's
     // active-sentence underline, leaving the word mark as the stronger fill.
@@ -415,14 +429,16 @@ fn paragraph_highlights_for_theme(
         } else if segment.sentence_active {
             style.underline = Some(UnderlineStyle { thickness: px(2.), color: Some(rgb(theme.sentence_underline()).into()), ..Default::default() });
         }
+        // Text that is shown but not read aloud, and links to notes.
+        if segment.formatting & QUIET != 0 { style.color = Some(rgb(theme.palette().muted).into()); }
+        if segment.formatting & NOTE != 0 { style.color = Some(rgb(theme.palette().accent).into()); }
         if let Some(color) = segment.background { style.background_color = Some(rgb(color).into()); }
         match segment.word {
             WordPaint::Active => {
-                let colors = theme.word_colors(asr_aligned);
-                let mut color: gpui::Hsla = rgb(colors.background).into();
+                let mut color: gpui::Hsla = rgb(theme.word_background()).into();
                 color.a *= active_opacity;
                 style.background_color = Some(color);
-                if asr_aligned || theme != reader_theme::Theme::Dark { style.color = Some(rgb(colors.text).into()); }
+                style.color = Some(rgb(theme.palette().text).into());
             },
             WordPaint::Previous => style.background_color = Some(rgb(if theme == reader_theme::Theme::Dark { 0x22152e } else { theme.search_match_background() }).into()),
             WordPaint::None => {}
@@ -494,7 +510,9 @@ fn paragraph_highlights_reference(
                 .as_ref()
                 .is_some_and(|s| s.start <= range.start && s.end >= range.end)
             {
-                style.background_color = Some(rgb(0x592f81).into());
+                let theme = reader_theme::Theme::Dark;
+                style.background_color = Some(rgb(theme.word_background()).into());
+                style.color = Some(rgb(theme.palette().text).into());
                 styled = true;
             }
             styled.then_some((range, style))
@@ -503,17 +521,10 @@ fn paragraph_highlights_reference(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SentencePositionMode {
-    Reveal,
-    Follow,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SentencePositionRequest {
     chapter: usize,
     sentence: usize,
     revision: u64,
-    mode: SentencePositionMode,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -575,6 +586,9 @@ struct Reader {
     follow_narration: bool,
     follow_position: reading_follow::FollowPosition,
     follow_suspension: reading_follow::ManualSuspension,
+    /// Start of the last spoken word in the current sentence, once known.
+    follow_word: Option<((usize, usize), usize)>,
+    follow_scroll: follow_scroll::FollowScroll,
     sentence_position_request: Option<SentencePositionRequest>,
     sentence_position_revision: u64,
     follow_path: Option<PathBuf>,
@@ -664,6 +678,8 @@ struct Reader {
     search_cancel: Arc<AtomicBool>,
     search_keyboard: panel_keyboard::PanelKeyboard,
     search_trigger_focus: FocusHandle,
+    /// The note shown for a tapped marker, as an index into the book's notes.
+    open_note: Option<(std::sync::Weak<Book>, usize)>,
     chapters_open: bool,
     chapter_keyboard: panel_keyboard::PanelKeyboard,
     chapters_trigger_focus: FocusHandle,
@@ -765,6 +781,7 @@ impl Reader {
                     if reader.remove_pending.take().is_some() { cx.notify(); return true; }
                     if reader.search_open { reader.close_search(window, cx); return true; }
                     if reader.chapters_open { reader.toggle_chapters(window, cx); return true; }
+                    if reader.shown_note().is_some() { reader.open_note = None; cx.notify(); return true; }
                     if reader.playback_speed_open {
                         reader.playback_speed_open = false;
                         window.focus(&reader.playback_speed_focus, cx);
@@ -917,6 +934,8 @@ impl Reader {
             follow_narration: follow.enabled,
             follow_position: follow.position,
             follow_suspension: reading_follow::ManualSuspension::default(),
+            follow_word: None,
+            follow_scroll: Default::default(),
             sentence_position_request: None,
             sentence_position_revision: 0,
             follow_path,
@@ -1003,6 +1022,7 @@ impl Reader {
             search_cancel: Arc::new(AtomicBool::new(false)),
             search_keyboard: panel_keyboard::PanelKeyboard::default(),
             search_trigger_focus: cx.focus_handle(),
+            open_note: None,
             chapters_open: false,
             chapter_keyboard: panel_keyboard::PanelKeyboard::default(),
             chapters_trigger_focus: cx.focus_handle(),
@@ -1035,14 +1055,21 @@ impl Reader {
         }
     }
 
-    fn reveal_selected_sentence(&mut self) {
+    /// Lay out an offscreen sentence. One already on screen stays put, so
+    /// that following can glide to it.
+    fn bring_sentence_near(&self) {
         let Some(row) = sentence_list_row(&self.blocks, self.sentence) else { return; };
         let viewport = self.list_state.viewport_bounds();
         if !self.list_state.bounds_for_item(row).is_some_and(|bounds|
             bounds.bottom() > viewport.top() && bounds.top() < viewport.bottom()) {
             self.list_state.scroll_to(ListOffset { item_ix: row, offset_in_item: px(0.) });
         }
-        self.request_sentence_position(SentencePositionMode::Reveal);
+    }
+
+    fn reveal_selected_sentence(&mut self) {
+        if sentence_list_row(&self.blocks, self.sentence).is_none() { return; }
+        self.bring_sentence_near();
+        self.request_sentence_position();
     }
 
     fn index_book(&mut self, cx: &mut Context<Self>) {
@@ -1460,7 +1487,7 @@ impl Reader {
                         s.playback_speed_open = false;
                         s.sentence_position_request = None;
                         s.rebuild_blocks();
-                        if sentence != 0 { s.request_sentence_position(SentencePositionMode::Reveal); }
+                        if sentence != 0 { s.request_sentence_position(); }
                         s.index_book(cx);
                         s.chapter_clock.restore_completion(ch, sentence + 1, completion_ms);
                         s.status.clear();
@@ -1642,7 +1669,7 @@ impl Reader {
                         s.sentence = sentence;
                         s.sentence_position_request = None;
                         s.rebuild_blocks();
-                        if sentence != 0 { s.request_sentence_position(SentencePositionMode::Reveal); }
+                        if sentence != 0 { s.request_sentence_position(); }
                         s.index_book(cx);
                         s.chapter_clock.restore_completion(ch, sentence + 1, completion_ms);
                         s.persist_progress(cx);
@@ -1887,8 +1914,8 @@ impl Reader {
     }
     fn speech_location(&mut self, cx: &mut Context<Self>) -> Option<Arc<audio::SpeechLocation>> {
         let book_id = self.book_key.as_ref()?;
-        let speed = if self.voice == audio::VoiceChoice::Phonon { 100 } else { self.generation_speed };
-        let scope = (self.voice, speed, self.precise_word_timing && self.voice != audio::VoiceChoice::Leokani);
+        let speed = if self.voice.fixed_generation_speed() { 100 } else { self.generation_speed };
+        let scope = (self.voice, speed, self.precise_word_timing && !self.voice.times_own_words());
         if let Some((observed, location)) = &self.speech_storage {
             if *observed == scope && &location.book_id == book_id { return Some(location.clone()); }
         }
@@ -2027,13 +2054,63 @@ impl Reader {
             cx.notify();
         }
     }
+    /// The sentences of a chapter that are read out, without notes and tables.
+    fn spoken_span(&self, index: usize, chapter: &Chapter) -> chapter_seek::TimelineSpan {
+        let hidden = usize::from(reader_epub::speech_cursor::first_title_is_duplicate(chapter));
+        chapter_seek::TimelineSpan::spoken(chapter.sentences.len(), hidden,
+            self.speech_index.as_ref().and_then(|speech| speech.spoken_before(index)))
+    }
+    fn shown_note(&self) -> Option<(Arc<Book>, usize)> {
+        let (book, index) = self.open_note.as_ref()?;
+        let current = self.book.as_ref().filter(|current| std::ptr::eq(Arc::as_ptr(current), book.as_ptr()))?;
+        (current.navigation.notes.get(*index)?.chapter == self.chapter).then(|| (current.clone(), *index))
+    }
+    /// Show a marker's note without disturbing playback. Clicking it again
+    /// closes the note, and a marker inside a note leads back to the text.
+    fn follow_note(&mut self, book: &Arc<Book>, index: usize, cx: &mut Context<Self>) {
+        let Some(note) = book.navigation.notes.get(index) else { return; };
+        if note.back {
+            let (chapter, sentence) = note.target;
+            self.open_note = None;
+            self.select_sentence(chapter, sentence, true, cx);
+            return;
+        }
+        let shown = self.shown_note().is_some_and(|(_, shown)| shown == index);
+        self.open_note = (!shown).then(|| (Arc::downgrade(book), index));
+        cx.notify();
+    }
+    fn note_card(&self, text_size: f32, reading_font: Option<&'static str>, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (book, index) = self.shown_note()?;
+        let palette = self.theme.palette();
+        let note = &book.navigation.notes[index];
+        let label = book.note_label(note);
+        let text = gpui::SharedString::from(book.note_text(note));
+        let target = note.target;
+        // Moving would take speech along with it, so offer it only at rest.
+        let can_move = !self.playing;
+        let button = |id: &'static str, label: &'static str| div().id(id).px_3().py_2().flex_shrink_0().cursor_pointer()
+            .text_color(rgb(palette.accent)).role(gpui::Role::Button).focusable()
+            .focus_visible(move |style| style.border_2().border_color(rgb(palette.accent))).aria_label(label).child(label);
+        Some(div().id("note-card").w_full().max_w(px(704.)).mx_auto().max_h(px(240.)).mb_2().flex().flex_col().flex_shrink_0().occlude()
+            .rounded_lg().bg(rgb(palette.sheet)).border_1().border_color(rgb(palette.border)).text_color(rgb(palette.text))
+            .child(div().flex().flex_shrink_0().items_center().pl_4().pr_2().text_sm()
+                .child(div().id("note-title").flex_1().min_w_0().truncate().role(gpui::Role::Heading).aria_level(2)
+                    .aria_label(label.clone()).font_weight(FontWeight::SEMIBOLD).child(label))
+                .when(can_move, |row| row.child(button("show-note", "Show in book").on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_note = None;
+                    this.select_sentence(target.0, target.1, true, cx);
+                }))))
+                .child(button("close-note", "Close").on_click(cx.listener(|this, _, _, cx| { this.open_note = None; cx.notify(); }))))
+            .child(div().id("note-text").min_h_0().px_4().pb_3().overflow_y_scroll().aria_label(text.clone())
+                .when_some(reading_font, |view, font| view.font_family(font))
+                .text_size(px(text_size * 0.85)).line_height(gpui::relative(1.5)).child(text)))
+    }
     fn skip_approximately_fifteen_seconds(&mut self, forward: bool, cx: &mut Context<Self>) {
         if self.search_open || self.chapters_open { return; }
         let Some(book) = self.book.clone() else { return; };
         let Some(chapter) = book.chapters.get(self.chapter) else { return; };
-        let hidden = usize::from(reader_epub::speech_cursor::first_title_is_duplicate(chapter));
-        let span = chapter_seek::TimelineSpan::new(chapter.sentences.len(), hidden);
-        if let Some(target) = chapter_seek::approximate_skip_in_span(self.sentence, span, forward) {
+        let span = self.spoken_span(self.chapter, chapter);
+        if let Some(target) = chapter_seek::approximate_skip_in_span(self.sentence, &span, forward) {
             self.seek_timeline(&book, self.chapter, target, cx);
         }
     }
@@ -2280,9 +2357,6 @@ impl Reader {
 
     fn playback_pause_changed(&mut self, paused: bool, status: &str, cx: &mut Context<Self>) {
         self.follow_suspension.pause_changed(paused, Instant::now());
-        if !paused && self.follow_narration && !self.follow_suspension.is_active() {
-            self.request_follow_position();
-        }
         self.status = status.into();
         self.persist_progress(cx);
         cx.notify();
@@ -2357,8 +2431,7 @@ impl Reader {
             self.media = None;
             return;
         };
-        let hidden = usize::from(reader_epub::speech_cursor::first_title_is_duplicate(chapter));
-        let span = chapter_seek::TimelineSpan::new(chapter.sentences.len(), hidden);
+        let span = self.spoken_span(self.chapter, chapter);
         let Some(display) = span.display_index(self.sentence) else {
             self.media = None;
             return;
@@ -2470,8 +2543,7 @@ impl Reader {
             }
             action @ (Action::Seek(_) | Action::SetPosition(_, _)) => {
                 let Some(chapter) = command.book.chapters.get(self.chapter) else { return; };
-                let hidden = usize::from(reader_epub::speech_cursor::first_title_is_duplicate(chapter));
-                let span = chapter_seek::TimelineSpan::new(chapter.sentences.len(), hidden);
+                let span = self.spoken_span(self.chapter, chapter);
                 let Some(current) = span.display_index(self.sentence) else { return; };
                 let relative = matches!(action, Action::Seek(_));
                 let index = match action {
@@ -2518,9 +2590,7 @@ impl Reader {
             self.chapter_sleep_target = None;
         }
         self.follow_suspension.clear();
-        if self.follow_narration && self.request_follow_position() {
-            self.reveal_sentence();
-        }
+        if self.follow_narration { self.bring_sentence_near(); }
         let history_revision = self.played_audio_revision;
         let active = Arc::new(AtomicBool::new(true));
         self.playback = active.clone();
@@ -2674,35 +2744,15 @@ impl Reader {
                     });
                     if let Some((chapter, sentence)) = selected.filter(|selected| *selected != (s.chapter, s.sentence)) {
                         let chapter_changed = s.chapter != chapter;
-                        let old_block = if chapter_changed {
-                            None
-                        } else {
-                            sentence_block_index(&s.blocks, s.sentence)
-                        };
                         s.chapter = chapter;
                         s.sentence = sentence;
                         s.sentence_position_request = None;
                         if chapter_changed { s.played_audio = preparation_history::PlayedAudio::default(); }
-                        let should_follow = if s.follow_narration {
+                        if s.follow_narration {
                             s.follow_suspension.refresh(Instant::now());
-                            !s.follow_suspension.is_active() || s.follow_suspension.advance()
-                        } else {
-                            false
-                        };
-                        if should_follow {
-                            s.request_follow_position();
+                            s.follow_suspension.advance();
                         }
-                        if chapter_changed {
-                            s.rebuild_blocks();
-                        } else if should_follow && sentence_block_index(&s.blocks, s.sentence) != old_block {
-                            if position.is_some() {
-                                s.reveal_sentence();
-                            } else if let Some(row) = sentence_list_row(&s.blocks, s.sentence) {
-                                // An oversized row can fill the viewport.
-                                // Lay it out from its start while it prepares.
-                                s.list_state.scroll_to(ListOffset { item_ix: row, offset_in_item: px(0.) });
-                            }
-                        }
+                        if chapter_changed { s.rebuild_blocks(); }
                         s.persist_progress(cx);
                         changed = true;
                     }
@@ -2859,23 +2909,23 @@ impl Reader {
         .detach();
     }
 
-    fn request_sentence_position(&mut self, mode: SentencePositionMode) -> bool {
-        if mode == SentencePositionMode::Follow && self.sentence_position_request.is_some_and(|request|
-            request.mode == SentencePositionMode::Reveal && request.chapter == self.chapter && request.sentence == self.sentence) {
-            return false;
-        }
+    fn request_sentence_position(&mut self) {
         self.sentence_position_revision = self.sentence_position_revision.wrapping_add(1);
         self.sentence_position_request = Some(SentencePositionRequest {
             chapter: self.chapter,
             sentence: self.sentence,
             revision: self.sentence_position_revision,
-            mode,
         });
-        true
     }
 
-    fn request_follow_position(&mut self) -> bool {
-        self.request_sentence_position(SentencePositionMode::Follow)
+    /// The spoken word's start in the current sentence. A gap between words
+    /// keeps the last one.
+    fn follow_word_start(&mut self) -> Option<usize> {
+        let place = (self.chapter, self.sentence);
+        if let Some((_, word, _)) = self.active_word.as_ref().filter(|(sentence, ..)| *sentence == self.sentence) {
+            self.follow_word = Some((place, word.start));
+        }
+        self.follow_word.filter(|(at, _)| *at == place).map(|(_, start)| start)
     }
 
     fn set_follow(&mut self, settings: follow_settings::FollowSettings, cx: &mut Context<Self>) {
@@ -2883,10 +2933,7 @@ impl Reader {
         self.follow_narration = settings.enabled;
         self.follow_position = settings.position;
         self.follow_suspension.clear();
-        if self.sentence_position_request.is_some_and(|request| request.mode == SentencePositionMode::Follow) {
-            self.sentence_position_request = None;
-        }
-        if settings.enabled && self.playing && self.request_follow_position() { self.reveal_sentence(); }
+        if settings.enabled && self.playing { self.bring_sentence_near(); }
         let revision = self.follow_save.1.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
         if let Some(path) = self.follow_path.clone() {
             let order = self.follow_save.clone();
@@ -2925,9 +2972,7 @@ impl Reader {
             return;
         }
         self.follow_suspension.clear();
-        if self.request_follow_position() {
-            self.reveal_sentence();
-        }
+        self.bring_sentence_near();
         cx.notify();
     }
 
@@ -3113,14 +3158,14 @@ impl Reader {
 
     fn choose_generation_speed(&mut self, next: u32, cx: &mut Context<Self>) {
         if self.reader_options_open && self.book.is_some() && !self.search_open && !self.chapters_open
-            && self.voice != audio::VoiceChoice::Phonon {
+            && !self.voice.fixed_generation_speed() {
             self.set_generation_speed(next, cx);
         }
     }
 
     fn set_generation_speed(&mut self, next: u32, cx: &mut Context<Self>) {
         if !generation_speed::valid(next) || next == self.generation_speed { return; }
-        let affects_audio = self.voice != audio::VoiceChoice::Phonon;
+        let affects_audio = !self.voice.fixed_generation_speed();
         if affects_audio {
             self.acknowledge_chapter_sleep(cx);
             self.cancel_chapter_preload();
@@ -3230,7 +3275,10 @@ impl Reader {
         if was_playing {
             self.start_playback(was_paused, cx);
         } else {
-            self.status = format!("{} selected. Press Play to start.", self.voice.name());
+            self.status = match self.voice.speaker_label() {
+                Some(speaker) => format!("{} – {speaker} selected. Press Play to start.", self.voice.name()),
+                None => format!("{} selected. Press Play to start.", self.voice.name()),
+            };
             self.prepare_chapter(cx);
             cx.notify();
         }
@@ -3239,6 +3287,7 @@ impl Reader {
 
 impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let follow_word = self.follow_word_start();
         let viewport = window.viewport_size();
         if self.timeline_drag.as_ref().is_some_and(|drag| drag.viewport != viewport) {
             self.timeline_drag = None;
@@ -3264,12 +3313,11 @@ impl Render for Reader {
             cx.reduce_motion(), palette, reading_font);
         let interface_font = self.interface_font;
         let active_opacity = highlight_motion::opacity(self.active_until, Instant::now(), cx.reduce_motion(),
-            theme.word_colors(self.active_word.as_ref().is_some_and(|(_, _, aligned)| *aligned)).active_floor);
+            highlight_motion::CONTRAST_FLOOR);
         let title = self
             .book
             .as_ref()
-            .map(|book| book.chapters.get(self.chapter).map(|chapter| chapter.title.trim())
-                .filter(|title| !title.is_empty()).unwrap_or(&book.title).to_string())
+            .map(|book| book.place_name(self.chapter, self.sentence))
             .unwrap_or_else(|| "Narrator".into());
         let blocks = self.blocks.clone();
         let selected = self.sentence;
@@ -3302,13 +3350,7 @@ impl Render for Reader {
         let job_audio = self.registered_audio.iter().chain(&self.prepared_audio)
             .filter(move |&&((chapter, _), _)| playback_active && chapter == reading_chapter)
             .map(|&((_, sentence), aligned)| (sentence, aligned));
-        let ready_audio = job_audio.clone().chain(cached_audio.iter().copied())
-            .filter_map(|(sentence, _)| (sentence > selected).then_some(sentence))
-            .chain(self.saved_audio.range((reading_chapter, selected.saturating_add(1))..=(reading_chapter, usize::MAX))
-                .map(|(&(_, sentence), _)| sentence))
-            .collect::<std::collections::HashSet<_>>();
-        let waiting_for_rows = waiting_audio.clone();
-        let sentence_colors = theme.sentence_colors();
+        let unavailable_background = theme.unavailable_sentence_background();
         let rendered_book = self.book.clone();
         let rendered_chapter = self.chapter;
         let displayed_selected = if selected == 0 {
@@ -3325,13 +3367,21 @@ impl Render for Reader {
         let sentence_position_request = self.sentence_position_request.filter(|request|
             request.chapter == self.chapter && request.sentence == self.sentence);
         let follow_position = self.follow_position;
+        let follow_distance = self.follow_scroll.distance();
+        if self.follow_scroll.schedule(follow_enabled) {
+            cx.on_next_frame(window, |this, _, cx| {
+                let following = this.playing && this.follow_narration && !this.follow_suspension.is_active()
+                    && this.sentence_position_request.is_none();
+                let row = sentence_list_row(&this.blocks, this.sentence);
+                if this.follow_scroll.frame(&this.list_state, following, row, !cx.reduce_motion()) { cx.notify(); }
+            });
+        }
         let reading =
             list(self.list_state.clone(), move |index, _, _| {
                 if index == 0 {
                     let Some(book) = rendered_book.as_ref() else { return div().into_any_element(); };
-                    let Some(chapter) = book.chapters.get(rendered_chapter) else { return div().into_any_element(); };
-                    let title = if chapter.title.trim().is_empty() { format!("Chapter {}", rendered_chapter + 1) }
-                        else { chapter.title.clone() };
+                    if rendered_chapter >= book.chapters.len() { return div().into_any_element(); }
+                    let title = book.place_name(rendered_chapter, 0);
                     let number = format!("Chapter {} of {}", rendered_chapter + 1, book.chapters.len());
                     return div().w_full().px_5().pt_4().pb_8().flex().flex_col().items_center().gap_2()
                         .child(div().id("reading-chapter-number").role(gpui::Role::Label).aria_label(number.clone())
@@ -3386,6 +3436,7 @@ impl Render for Reader {
                         sentences,
                         kind,
                         level,
+                        indent,
                         chapter_heading,
                     } => {
                         let selected_range = sentences
@@ -3402,37 +3453,55 @@ impl Render for Reader {
                             .then_some(range)
                         });
                         let row_request = sentence_position_request.filter(|_| selected_range.is_some());
-                        let requested_range = row_request.and(selected_range.clone());
-                        let explicit_reveal = row_request.is_some_and(|request| request.mode == SentencePositionMode::Reveal);
-                        let target = requested_range.as_ref().or(word_range.as_ref()).or(selected_range.as_ref()).map(|range| range.start);
-                        let requested_end = requested_range.as_ref().and_then(|range| text.get(range.clone())
-                            .and_then(|slice| slice.char_indices().next_back().map(|(offset, _)| range.start + offset)));
+                        let target = selected_range.as_ref().map(|range| match follow_word.filter(|_| row_request.is_none()) {
+                            Some(word) if text.is_char_boundary(range.start + word) && range.start + word < range.end => range.start + word,
+                            _ => range.start,
+                        });
+                        let sentence_end = selected_range.as_ref().filter(|_| row_request.is_some() || follow_word.is_none())
+                            .and_then(|range| text.get(range.clone())
+                                .and_then(|slice| slice.char_indices().next_back().map(|(offset, _)| range.start + offset)));
                         let styled = StyledText::new(text.clone());
                         let text_layout = styled.layout().clone();
-                        let backgrounds = sentences.iter().filter_map(|(range, id)| {
-                            let color = if failed_selection && *id == displayed_selected { sentence_colors.unavailable }
-                                else if preparing_audio == Some(*id) { sentence_colors.preparing }
-                                else if ready_audio.contains(id) { sentence_colors.ready }
-                                else if waiting_for_rows.contains(id) { sentence_colors.queued }
-                                else { return None; };
-                            Some((range.clone(), color))
-                        }).collect::<Vec<_>>();
+                        // Readiness belongs to the timeline; only a sentence that
+                        // cannot be read aloud is marked in the text.
+                        let backgrounds = sentences.iter()
+                            .filter(|(_, id)| failed_selection && *id == displayed_selected)
+                            .map(|(range, _)| (range.clone(), unavailable_background)).collect::<Vec<_>>();
                         let styled = styled.with_highlights(
                             paragraph_highlights_for_theme(formatting, selected_range.filter(|_| !failed_selection), word_range, &backgrounds, theme,
-                                active_word.as_ref().is_some_and(|(_, _, aligned)| *aligned), active_opacity, playback_active),
+                                active_opacity, playback_active),
                         );
-                        let ranges = sentences.iter().map(|(r, _)| r.clone()).collect::<Vec<_>>();
-                        let ids = sentences.iter().map(|(_, i)| *i).collect::<Vec<_>>();
+                        let notes: Vec<_> = match (&rendered_book, sentences.first(), sentences.last()) {
+                            (Some(book), Some((_, first)), Some((_, last))) => {
+                                let all = book.navigation.notes_in(rendered_chapter);
+                                let before = book.navigation.notes.partition_point(|note| note.chapter < rendered_chapter);
+                                let from = all.partition_point(|note| note.sentence < *first);
+                                let to = all.partition_point(|note| note.sentence <= *last);
+                                all[from..to].iter().enumerate().filter_map(|(at, note)| {
+                                    let sentence = &sentences.iter().find(|(_, id)| *id == note.sentence)?.0;
+                                    Some((sentence.start + note.start..sentence.start + note.end, before + from + at))
+                                }).collect()
+                            }
+                            _ => Vec::new(),
+                        };
+                        let (ranges, taps): (Vec<_>, Vec<_>) = reading_layout::tap_targets(text, sentences, &notes).into_iter().unzip();
                         let reader = weak_reader.clone();
                         let click_book = rendered_book.clone();
                         let interactive = InteractiveText::new(("paragraph", index), styled)
                             .on_click(ranges, move |range_ix, _, app| {
-                                if let Some(sentence) = ids.get(range_ix).copied() {
+                                if let Some(tap) = taps.get(range_ix).copied() {
                                     let _ = reader.update(app, |this, cx| {
+                                        let sentence = match tap {
+                                            reading_layout::Tap::Note(note) => {
+                                                if let Some(book) = this.book.clone().filter(|_| this.chapter == rendered_chapter) { this.follow_note(&book, note, cx); }
+                                                return;
+                                            }
+                                            reading_layout::Tap::Sentence(sentence) => sentence,
+                                        };
                                         if rendered_sentence_is_current(
                                             this.book.as_ref(), click_book.as_ref(),
                                             this.chapter, rendered_chapter, sentence,
-                                        ) {
+                                        ) && !this.book.as_ref().is_some_and(|book| book.chapters[rendered_chapter].sentences[sentence].is_silent()) {
                                             let timer_expired = this.select_sentence(rendered_chapter, sentence, false, cx);
                                             if start_after_timeline_seek(this.playing, timer_expired) { this.play(cx); }
                                         }
@@ -3460,6 +3529,7 @@ impl Render for Reader {
                             .when_some(reading_font, |view, font| view.font_family(font))
                             .text_size(px(text_size))
                             .line_height(px(text_size * 1.9))
+                            .when(kind.as_deref() == Some(reading_layout::LINE), |view| view.pb_0())
                             .when(kind.as_deref() == Some("paragraph"), |view| view.pb(px(text_size * 1.5)))
                             .when_some(heading_level, |view, level| {
                                 let factor = match level {
@@ -3475,16 +3545,17 @@ impl Render for Reader {
                                 view.pl_6().text_color(rgb(palette.quote))
                             })
                             .when(kind.as_deref() == Some("list-item"), |view| view.pl_6())
+                            .when(*indent != 0, |view| view.pl(px(20. + reading_layout::indent_width(*indent, text_size))))
                             .child(interactive)
                             .when(kind.as_deref() == Some("blockquote"), |view| view.child(
                                 div().absolute().left(px(14.)).top_0().bottom(px(16.))
                                     .w(px(2.)).bg(rgb(palette.muted))));
-                        if follow_enabled || explicit_reveal {
+                        if follow_enabled || row_request.is_some() {
                             if let Some(target) = target {
                                 let weak = weak_reader.clone();
                                 let book = rendered_book.clone();
-                                let word = active_word.clone();
                                 let list = follow_list.clone();
+                                let distance = follow_distance.clone();
                                 return row.child(canvas(
                                     |_, _, _| (),
                                     move |_, (), window, _| {
@@ -3493,35 +3564,30 @@ impl Render for Reader {
                                         let offset = list.logical_scroll_top();
                                         let line_height: f32 = text_layout.line_height().into();
                                         let y: f32 = position.y.into();
-                                        let height = requested_end.and_then(|end| text_layout.position_for_index(end))
-                                            .map(|end| { let end_y: f32 = end.y.into(); (end_y - y).max(0.) + line_height })
-                                            .unwrap_or(line_height);
+                                        let sentence_height = sentence_end.and_then(|end| text_layout.position_for_index(end))
+                                            .map(|end| { let end_y: f32 = end.y.into(); (end_y - y).max(0.) + line_height });
+                                        let Some(request) = row_request else {
+                                            distance.set(reading_follow::line_delta(y, line_height, sentence_height,
+                                                viewport.top().into(), viewport.bottom().into(), follow_position));
+                                            return;
+                                        };
+                                        let height = sentence_height.unwrap_or(line_height);
                                         if !y.is_finite() || !height.is_finite() || height <= 0. || viewport.bottom() <= viewport.top() {
                                             return;
                                         }
-                                        let delta = if explicit_reveal {
-                                            reading_follow::reveal_delta(y, height, viewport.top().into(), viewport.bottom().into())
-                                        } else if requested_range.is_some() {
-                                            reading_follow::position_delta(y, height, viewport.top().into(), viewport.bottom().into(), follow_position)
-                                        } else {
-                                            reading_follow::reveal_delta(y, line_height, viewport.top().into(), viewport.bottom().into())
-                                        };
-                                        if delta.is_none() && row_request.is_none() { return; }
+                                        let delta = reading_follow::reveal_delta(y, height, viewport.top().into(), viewport.bottom().into());
                                         window.on_next_frame(move |_, app| {
                                             let _ = weak.update(app, |reader, cx| {
                                                 let current = reader.list_state.logical_scroll_top();
                                                 let same_book = reader.book.as_ref().zip(book.as_ref())
                                                     .is_some_and(|(a, b)| Arc::ptr_eq(a, b));
-                                                if (explicit_reveal || (reader.follow_narration && !reader.follow_suspension.is_active()
-                                                    && reader.playing && reader.follow_position == follow_position))
-                                                    && same_book && reader.text_size as f32 == text_size
+                                                if same_book && reader.text_size as f32 == text_size
                                                     && reader.chapter == rendered_chapter && reader.sentence == selected
-                                                    && reader.sentence_position_request == row_request
-                                                    && (row_request.is_some() || reader.active_word == word)
+                                                    && reader.sentence_position_request == Some(request)
                                                     && reader.list_state.viewport_bounds() == viewport
                                                     && current.item_ix == offset.item_ix
                                                     && current.offset_in_item == offset.offset_in_item {
-                                                    if row_request.is_some() { reader.sentence_position_request = None; }
+                                                    reader.sentence_position_request = None;
                                                     if let Some(delta) = delta { reader.list_state.scroll_by(px(delta)); }
                                                     cx.notify();
                                                 }
@@ -3577,10 +3643,10 @@ impl Render for Reader {
             .map(|(i, result)| {
                 let rendered = self.book.clone();
                 let chapter = rendered.as_ref().and_then(|book| book.chapters.get(result.chapter_index));
-                let title = chapter.map(|chapter| chapter.title.clone()).unwrap_or_default();
+                let title = rendered.as_ref().map(|book| book.place_name(result.chapter_index, result.sentence_index)).unwrap_or_default();
                 let sentence = chapter.and_then(|chapter| chapter.sentences.get(result.sentence_index))
                     .map(|sentence| sentence.text.clone()).unwrap_or_default();
-                let (label, matched) = search_context::excerpt(&sentence, &result.bytes, 30)
+                let (label, matched) = search_context::excerpt(&sentence, &result.bytes, 30, 60)
                     .map(|(label, range)| (label, Some(range))).unwrap_or((sentence, None));
                 let highlight = matched.map(|range| (range, HighlightStyle {
                     background_color: Some(rgb(theme.search_match_background()).into()), color: Some(rgb(palette.text).into()), ..Default::default()
@@ -3652,8 +3718,7 @@ impl Render for Reader {
             let row_keyboard = keyboard.clone();
             let scroll_rows = self.chapter_list.clone();
             let rows = list(self.chapter_list.clone(), move |index, _, cx| {
-                let title = book.chapters.get(index).map(|chapter| chapter.title.trim()).filter(|title| !title.is_empty())
-                    .map(str::to_owned).unwrap_or_else(|| format!("Chapter {}", index + 1));
+                let title = book.place_name(index, 0);
                 let accessible_reader = reader.clone();
                 let accessible_book = book.clone();
                 let click_reader = reader.clone();
@@ -4362,13 +4427,27 @@ impl Render for Reader {
                         .child(div().flex().flex_wrap().gap_2().children(audio::VoiceChoice::ALL.into_iter().enumerate().map(|(index, voice)| {
                             let reader = cx.weak_entity();
                             let name = voice.name();
-                            radio(("voice-choice", index), format!("Voice: {name}"), self.voice == voice)
+                            radio(("voice-choice", index), format!("Voice: {name}"), self.voice.same_model(voice))
                                 .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
-                                    let _ = reader.update(cx, |this, cx| this.choose_voice(voice, cx));
+                                    let _ = reader.update(cx, |this, cx| if !this.voice.same_model(voice) { this.choose_voice(voice, cx) });
                                 })
-                                .on_click(cx.listener(move |this, _, _, cx| this.choose_voice(voice, cx)))
+                                .on_click(cx.listener(move |this, _, _, cx| if !this.voice.same_model(voice) { this.choose_voice(voice, cx) }))
                                 .child(name)
                         }))))
+                    .when(!self.voice.speakers().is_empty(), |panel| panel
+                        .child(div().id("speaker-options").mb_2().w_full().flex().flex_col().flex_shrink_0().gap_2().text_sm()
+                            .role(gpui::Role::RadioGroup).aria_label("Speaker")
+                            .child(div().text_color(rgb(palette.muted)).child("Speaker"))
+                            .child(div().flex().flex_wrap().gap_2().children(self.voice.speakers().into_iter().enumerate().map(|(index, voice)| {
+                                let reader = cx.weak_entity();
+                                let label = voice.speaker_label().unwrap_or_default();
+                                radio(("speaker-choice", index), format!("Speaker: {label}"), self.voice == voice)
+                                    .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
+                                        let _ = reader.update(cx, |this, cx| this.choose_voice(voice, cx));
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| this.choose_voice(voice, cx)))
+                                    .child(label)
+                            })))))
                     .child(div().flex().flex_wrap().flex_shrink_0().items_center().gap_1().w_full()
                     .child(settings_control("open", open_epub()))
                     .child(settings_control("cycle-theme", theme_button()))
@@ -4408,7 +4487,7 @@ impl Render for Reader {
                             )
                             .child("Sentence ›")),
                     )
-                    .when(self.voice != audio::VoiceChoice::Leokani, |bar| {
+                    .when(!self.voice.times_own_words(), |bar| {
                         let reader = cx.weak_entity();
                         bar.child(settings_control("precise-word-timing", div().id("precise-word-timing").px_2().py_2().cursor_pointer()
                             .role(gpui::Role::Switch).focusable().aria_label("Precise word timing; applies to next playback session")
@@ -4552,7 +4631,7 @@ impl Render for Reader {
                                     })))
                             })
                     })
-                    .when(self.voice != audio::VoiceChoice::Phonon, |panel| {
+                    .when(!self.voice.fixed_generation_speed(), |panel| {
                         panel.child(div().id("generation-speed").mt_2().w_full().flex().flex_col().flex_shrink_0().gap_2().text_sm()
                             .role(gpui::Role::RadioGroup).aria_label("TTS speed")
                             .child(div().text_color(rgb(palette.muted)).child("TTS speed"))
@@ -4707,7 +4786,9 @@ impl Render for Reader {
                 let decrease_book = book.clone();
                 let set_book = book.clone();
                 let key_book = book.clone();
-                let track_span = chapter_seek::TimelineSpan::new(hidden + total, hidden);
+                let track_span = self.spoken_span(chapter, &book.chapters[chapter]);
+                // Notes and other silent text never gain audio.
+                let spoken_total = track_span.len();
                 let source_before = current + hidden + usize::from(finished);
                 let counts = self.speech_index.as_ref().and_then(|index| index.counts(chapter, source_before));
                 let book_position = self.speech_index.as_ref().and_then(|index| index.book_position(chapter, source_before));
@@ -4716,14 +4797,14 @@ impl Render for Reader {
                 let active = (self.playing && presented_current).then_some(current + hidden);
                 let ready = job_audio.chain(cached_audio.iter().copied()).map(|(sentence, _)| sentence).chain(saved_positions);
                 let tts_covered = self.played_audio.tts_count(chapter, hidden..hidden + total, active, ready);
-                let tts_percent = reading_progress::percent(tts_covered, total).unwrap_or(0);
-                let tts_label = format!("TTS: {tts_covered}/{total} ({tts_percent}%)");
+                let tts_percent = reading_progress::percent(tts_covered, spoken_total).unwrap_or(0);
+                let tts_label = format!("TTS: {tts_covered}/{spoken_total} ({tts_percent}%)");
                 let stt_covered = aligned_total + saved_records
                     .filter(|(position, aligned)| **aligned && !history.is_aligned(chapter, position.1))
                     .count();
                 let stt_label = (stt_covered > 0).then(|| {
-                    let percent = reading_progress::percent(stt_covered, total).unwrap_or(0);
-                    format!("STT: {stt_covered}/{total} ({percent}%)")
+                    let percent = reading_progress::percent(stt_covered, spoken_total).unwrap_or(0);
+                    format!("STT: {stt_covered}/{spoken_total} ({percent}%)")
                 });
                 let end = hidden + total;
                 let remaining = source_before..end;
@@ -4934,7 +5015,7 @@ impl Render for Reader {
                             let handled = key_reader.update(cx, |this, cx| {
                                 let current = this.sentence.clamp(hidden, hidden + total - 1);
                                 let Some(target) = chapter_seek::keyboard_seek_target(
-                                    event.keystroke.key.as_str(), current, track_span) else { return false; };
+                                    event.keystroke.key.as_str(), current, &track_span) else { return false; };
                                 if target != current { this.seek_timeline(&key_book, chapter, target, cx); }
                                 true
                             }).unwrap_or(false);
@@ -5262,9 +5343,11 @@ impl Render for Reader {
         } else {
             player.into_any_element()
         };
+        let note_card = self.note_card(text_size, reading_font, cx);
         let footer = self.book.is_some().then(|| div().flex().flex_col().w_full().flex_shrink_0()
             .when(short_landscape, |footer| footer.w(px(player_width)).h_full()
                 .border_l_1().border_color(rgb(palette.border)))
+            .children(note_card)
             .children(footer_loading)
             .child(div().w_full().flex().justify_center()
                 .flex_shrink_0().border_t_1().border_color(rgb(palette.border))
@@ -5349,10 +5432,16 @@ fn main() {
     let model = std::env::var_os("NARRATOR_PHONON_MODEL")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("../../assets/android/models/phonon-31m-en"));
+    // "narrator-desktop BOOK.epub", which is also how file managers open one.
+    let book = args.get(1).map(PathBuf::from);
     application().run(move |cx| {
         init(cx);
         let _ = open_window(WindowOptions::default(), cx, move |window, cx| {
-            cx.new(|cx| Reader::new(model, window, cx))
+            cx.new(|cx| {
+                let mut reader = Reader::new(model, window, cx);
+                if book.is_some() { reader.open(book, cx); }
+                reader
+            })
         });
         cx.activate(true);
     });
@@ -5627,7 +5716,7 @@ mod reader_tests {
         let make = |text: &str, level: u8| reader_epub::Sentence {
             id: text.into(), chapter_id: "c".into(), text: text.into(), start_index: 0,
             end_index: text.len(), formatting: vec![], block_type: Some("heading".into()),
-            block_level: Some(level), is_block_start: false, is_block_end: false,
+            block_level: Some(level), is_block_start: false, is_block_end: false, spoken: None,
         };
         let chapter = reader_epub::Chapter { id: "c".into(), href: "c.xhtml".into(),
             title: "Other".into(), content: String::new(), plain_text: String::new(), images: vec![],
@@ -5676,32 +5765,29 @@ mod reader_tests {
     }
 
     #[test]
-    fn ready_sentence_background_preserves_formatting_and_active_word_priority() {
+    fn sentence_background_preserves_formatting_and_active_word_priority() {
         let bold = 0..10;
         let plan = format_plan::FormatPlan::new(10, [(&bold, "bold")]);
         let theme = super::reader_theme::Theme::Dark;
-        let ready = theme.sentence_colors().ready;
+        let mark = theme.unavailable_sentence_background();
         let highlights = super::paragraph_highlights_for_theme(
-            &plan, Some(4..8), Some(5..7), &[(0..10, ready)], theme, false, 1., false);
+            &plan, Some(4..8), Some(5..7), &[(0..10, mark)], theme, 1., false);
         let background = |at| highlights.iter().find(|(range, _)| range.contains(&at)).unwrap().1.background_color;
-        assert_eq!(background(1), Some(super::rgb(ready).into()));
+        assert_eq!(background(1), Some(super::rgb(mark).into()));
         assert_eq!(background(4), Some(super::rgb(0x22152e).into()));
-        assert_eq!(background(5), Some(super::rgb(theme.word_colors(false).background).into()));
+        assert_eq!(background(5), Some(super::rgb(theme.word_background()).into()));
         assert!(highlights.iter().all(|(_, style)| style.font_weight == Some(super::FontWeight::BOLD)));
     }
 
     #[test]
-    fn active_word_uses_timing_source_color_in_each_theme() {
+    fn active_word_uses_the_shared_word_mark_in_each_theme() {
         let plan = format_plan::FormatPlan::new(5, std::iter::empty::<(&std::ops::Range<usize>, &str)>());
         for theme in [super::reader_theme::Theme::Dark, super::reader_theme::Theme::Sepia, super::reader_theme::Theme::Light] {
-            let model = super::paragraph_highlights_for_theme(&plan, None, Some(0..5), &[], theme, false, 1., false);
-            let asr = super::paragraph_highlights_for_theme(&plan, None, Some(0..5), &[], theme, true, 1., false);
-            assert_eq!(model[0].1.background_color, Some(super::rgb(theme.word_colors(false).background).into()));
-            assert_eq!(asr[0].1.background_color, Some(super::rgb(theme.word_colors(true).background).into()));
-            assert_eq!(asr[0].1.color, Some(super::rgb(theme.word_colors(true).text).into()));
-            assert_ne!(model[0].1.background_color, asr[0].1.background_color);
+            let word = super::paragraph_highlights_for_theme(&plan, None, Some(0..5), &[], theme, 1., false);
+            assert_eq!(word[0].1.background_color, Some(super::rgb(theme.word_background()).into()));
+            assert_eq!(word[0].1.color, Some(super::rgb(theme.palette().text).into()));
         }
-        let fading = super::paragraph_highlights_for_theme(&plan, None, Some(0..5), &[], super::reader_theme::Theme::Dark, false, 0.65, false);
+        let fading = super::paragraph_highlights_for_theme(&plan, None, Some(0..5), &[], super::reader_theme::Theme::Dark, 0.65, false);
         assert!((fading[0].1.background_color.unwrap().a - 0.65).abs() < 0.001);
     }
 
@@ -5712,13 +5798,13 @@ mod reader_tests {
         let plan = format_plan::FormatPlan::new(10, [(&bold, "bold"), (&underline, "underline")]);
         let theme = super::reader_theme::Theme::Dark;
         let highlights = super::paragraph_highlights_for_theme(
-            &plan, Some(0..10), Some(5..7), &[], theme, false, 1., true);
+            &plan, Some(0..10), Some(5..7), &[], theme, 1., true);
         let at = |index| &highlights.iter().find(|(range, _)| range.contains(&index)).unwrap().1;
         assert_eq!(at(0).background_color, None);
         assert_eq!(at(0).underline.as_ref().unwrap().thickness, super::px(2.));
-        assert_eq!(at(0).underline.as_ref().unwrap().color, Some(super::rgb(theme.palette().accent).into()));
+        assert_eq!(at(0).underline.as_ref().unwrap().color, Some(super::rgb(theme.sentence_underline()).into()));
         assert_eq!(at(2).underline.as_ref().unwrap().thickness, super::px(1.));
-        assert_eq!(at(5).background_color, Some(super::rgb(theme.word_colors(false).background).into()));
+        assert_eq!(at(5).background_color, Some(super::rgb(theme.word_background()).into()));
         assert_eq!(at(5).underline.as_ref().unwrap().thickness, super::px(2.));
         assert!(highlights.iter().all(|(_, style)| style.font_weight == Some(super::FontWeight::BOLD)));
     }
