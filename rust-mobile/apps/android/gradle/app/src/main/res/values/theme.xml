@@ -1,0 +1,7 @@
+<resources>
+    <color name="window">#0A0A0A</color>
+    <!-- Shown until the first frame is drawn. -->
+    <style name="Narrator" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/window</item>
+    </style>
+</resources>

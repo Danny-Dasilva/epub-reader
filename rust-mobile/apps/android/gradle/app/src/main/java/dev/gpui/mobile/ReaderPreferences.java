@@ -2,6 +2,8 @@ package dev.gpui.mobile;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.os.Build;
 import android.view.View;
 import android.view.WindowInsetsController;
@@ -39,7 +41,7 @@ public final class ReaderPreferences {
 
     public static boolean backgroundPlayback(Context context) {
         return context.getSharedPreferences("narrator_settings", Context.MODE_PRIVATE)
-                .getBoolean("background_playback", false);
+                .getBoolean("background_playback", true);
     }
 
     public static void setBackgroundPlayback(Activity activity, boolean value) {
@@ -98,16 +100,27 @@ public final class ReaderPreferences {
     public static String theme(Activity activity) {
         String value = activity.getSharedPreferences("narrator_settings", Context.MODE_PRIVATE)
                 .getString("reading_theme", "dark");
-        String theme = "sepia".equals(value) || "light".equals(value) ? value : "dark";
+        String theme = "system".equals(value) ? (systemDark(activity) ? "dark" : "light")
+                : "sepia".equals(value) || "light".equals(value) ? value : "dark";
         applySystemBars(activity, theme);
         return theme;
     }
 
+    public static boolean themeFollowsSystem(Activity activity) {
+        return "system".equals(activity.getSharedPreferences("narrator_settings", Context.MODE_PRIVATE)
+                .getString("reading_theme", "dark"));
+    }
+
+    static boolean systemDark(Context context) {
+        return (context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+    }
+
     public static void setTheme(Activity activity, String value) {
-        if (!"dark".equals(value) && !"sepia".equals(value) && !"light".equals(value)) return;
+        if (!"dark".equals(value) && !"sepia".equals(value) && !"light".equals(value) && !"system".equals(value)) return;
         activity.getSharedPreferences("narrator_settings", Context.MODE_PRIVATE)
                 .edit().putString("reading_theme", value).apply();
-        applySystemBars(activity, value);
+        theme(activity);
     }
 
     /** Apply explicitly selected imported appearance as one preference edit. */
@@ -137,6 +150,35 @@ public final class ReaderPreferences {
                 decor.setSystemUiVisibility(lightBackground ? flags | mask : flags & ~mask);
             }
         });
+    }
+
+    /** Settings that a backup carries. Everything else belongs to this device. */
+    private static final String[] PORTABLE = {"reading_theme", "reading_text_size", "follow_reading", "follow_at_top",
+            "background_playback", "precise_word_timing", "generation_speed_percent", "playback_speed_percent", "voice"};
+
+    static String exported(Context context) {
+        java.util.Map<String, ?> saved = context.getSharedPreferences("narrator_settings", Context.MODE_PRIVATE).getAll();
+        org.json.JSONObject settings = new org.json.JSONObject();
+        try { for (String key : PORTABLE) if (saved.containsKey(key)) settings.put(key, saved.get(key)); }
+        catch (org.json.JSONException error) { throw new IllegalStateException(error); }
+        return settings.toString();
+    }
+
+    /** Values are checked again wherever they are read, as they are for every start. */
+    static void restore(Context context, String text) {
+        SharedPreferences.Editor edit = context.getSharedPreferences("narrator_settings", Context.MODE_PRIVATE).edit();
+        try {
+            org.json.JSONObject settings = new org.json.JSONObject(text);
+            for (String key : PORTABLE) {
+                Object value = settings.opt(key);
+                boolean number = key.endsWith("_percent") || key.endsWith("_size");
+                boolean name = key.equals("reading_theme") || key.equals("voice");
+                if (number && value instanceof Integer) edit.putInt(key, (Integer) value);
+                else if (name && value instanceof String && ((String) value).length() < 100) edit.putString(key, (String) value);
+                else if (!number && !name && value instanceof Boolean) edit.putBoolean(key, (Boolean) value);
+            }
+        } catch (org.json.JSONException error) { return; }
+        edit.commit();
     }
 
     private ReaderPreferences() {}

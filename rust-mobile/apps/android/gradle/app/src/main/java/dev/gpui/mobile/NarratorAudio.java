@@ -323,7 +323,10 @@ public final class NarratorAudio {
         long focusGeneration = focusLossGate.advance();
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(attrs).setWillPauseWhenDucked(true)
-            .setOnAudioFocusChangeListener(change -> { if (change < 0) NarratorPlaybackService.focusLost(focusGeneration); }).build();
+            .setOnAudioFocusChangeListener(change -> {
+                if (change < 0) NarratorPlaybackService.focusLost(focusGeneration, change == AudioManager.AUDIOFOCUS_LOSS);
+                else if (change == AudioManager.AUDIOFOCUS_GAIN) NarratorPlaybackService.focusGained(focusGeneration);
+            }).build();
         try {
             if (!AudioStartGate.acquireFocus(() -> playbackControl.acquireFocusForStart(() ->
                     manager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED), NarratorAudio::stop)) return false;

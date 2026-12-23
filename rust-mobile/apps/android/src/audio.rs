@@ -904,6 +904,16 @@ fn alignment_files_present(directory: &str) -> bool {
     let dir = std::path::Path::new(directory);
     ["model_int8.onnx", "vocab.json"].iter().all(|name| dir.join(name).is_file())
 }
+/// Whether Phonon, Leokani and Sky still have to be installed. The other voices come with the app.
+pub fn missing_downloads() -> [bool; 3] {
+    let missing = |directory: Result<String, String>, model: &str| directory
+        .is_ok_and(|directory| !std::path::Path::new(&directory).join(model).is_file());
+    [missing(path_method(0), "model.q8.gguf"), missing(path_method(2), "leokani-aligned.onnx"),
+        #[cfg(feature = "experimental-sky")]
+        missing(path_method(7), "onnx/decode.onnx"),
+        #[cfg(not(feature = "experimental-sky"))]
+        false]
+}
 pub fn word_timing_files_installed() -> bool {
     align_model_path().is_ok_and(|directory| alignment_files_present(&directory))
 }

@@ -218,7 +218,14 @@ impl NodeWrapper<'_> {
 
         if let Some(rect) = self.0.bounding_box() {
             let location = env.new_int_array(2).unwrap();
-            env.call_method(host, "getLocationOnScreen", "([I)V", &[(&location).into()])
+            // The app draws the whole window, while the host is laid out
+            // inside the system bars.
+            let window_view = env
+                .call_method(host, "getRootView", "()Landroid/view/View;", &[])
+                .unwrap()
+                .l()
+                .unwrap();
+            env.call_method(&window_view, "getLocationOnScreen", "([I)V", &[(&location).into()])
                 .unwrap();
             let mut location_buf = [0; 2];
             env.get_int_array_region(&location, 0, &mut location_buf)

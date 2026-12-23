@@ -41,6 +41,19 @@ impl StartupBuffer {
     }
 }
 
+/// What to tell the reader when playback ends with an error. The log keeps the original.
+pub fn playback_problem(error: &str) -> String {
+    if error == NO_VOICE_INSTALLED { return error.into(); }
+    let has = |parts: &[&str]| parts.iter().any(|part| error.contains(part));
+    if error == "no pronounceable text" { "A sentence could not be spoken." }
+    else if has(&["unavailable:", "model missing", "Cannot inspect voice files", "was not loaded", "frontend unavailable", "(os error 2)"]) {
+        "This voice could not start. Choose another one under Settings, Voice."
+    } else if has(&["focus unavailable"]) { "Another app is using the sound. Try again when it has finished." }
+    else if has(&["playback service"]) { "Android did not let playback start. Try again." }
+    else if has(&["Audio output", "audio output"]) { "The sound output stopped. Try again." }
+    else { "Playback stopped because of a problem. Try again, or choose another voice." }.into()
+}
+
 /// Both the accessible control identity and its action must describe the
 /// current transport operation, including a cancellable startup handoff.
 pub fn transport_action(playing: bool, paused: bool, pending: bool) -> (&'static str, &'static str) {
@@ -479,6 +492,17 @@ mod tests {
         assert_eq!(warnings.update("Playback failed", None, None, false, 4, true), None);
         assert_eq!(warnings.update("Playing.", None, Some("No mapping"), false, 5, true), Some("No mapping".into()));
         assert_eq!(warnings.update("No mapping", None, None, false, 6, true), Some("Playing.".into()));
+    }
+
+    #[test]
+    fn playback_errors_are_plain_sentences() {
+        let voice = "This voice could not start. Choose another one under Settings, Voice.";
+        assert_eq!(super::playback_problem("Phonon model missing. Place the checkpoint in /data/models"), voice);
+        assert_eq!(super::playback_problem("Cannot inspect voice files: No such file or directory (os error 2)"), voice);
+        assert_eq!(super::playback_problem("Heart voice unavailable: bad graph"), voice);
+        assert_eq!(super::playback_problem(super::NO_VOICE_INSTALLED), super::NO_VOICE_INSTALLED);
+        assert_eq!(super::playback_problem("no pronounceable text"), "A sentence could not be spoken.");
+        assert!(!super::playback_problem("some_internal_name: 42").contains("42"));
     }
 }
     #[test]

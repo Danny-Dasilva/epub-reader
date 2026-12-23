@@ -30,16 +30,25 @@ public final class GpuiFilePicker {
      * @throws IOException if Android cannot copy the selected file.
      */
     public static String openFile(final Activity activity, final String mimeTypes) throws IOException {
+        String uri = pick(activity, mimeTypes);
+        return uri == null ? null : copySelectedFile(activity, Uri.parse(uri));
+    }
+
+    /** The chosen document's URI, or null if cancelled. */
+    static String pick(Activity activity, String mimeTypes) {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         applyMimeTypes(intent, mimeTypes);
 
         ArrayList<String> result = launchPicker(activity, intent);
-        if (result == null || result.isEmpty()) return null;
-        return copySelectedFile(activity, Uri.parse(result.get(0)));
+        return result == null || result.isEmpty() ? null : result.get(0);
     }
 
     static String copySelectedFile(Activity activity, Uri uri) throws IOException {
+        return copySelectedFile(activity, uri, MAX_FILE_BYTES);
+    }
+
+    static String copySelectedFile(Activity activity, Uri uri, long limit) throws IOException {
         File destination = null;
         boolean complete = false;
         try {
@@ -53,7 +62,7 @@ public final class GpuiFilePicker {
                     int read;
                     while ((read = input.read(buffer)) != -1) {
                         total += read;
-                        if (total > MAX_FILE_BYTES) break;
+                        if (total > limit) break;
                         output.write(buffer, 0, read);
                     }
                 }
@@ -61,7 +70,7 @@ public final class GpuiFilePicker {
                 android.util.Log.w("Narrator", "Could not copy the selected document", error);
                 throw new IOException("Android could not read or copy the selected file.", error);
             }
-            if (total > MAX_FILE_BYTES) throw new IOException("The selected file exceeds the 256 MiB limit.");
+            if (total > limit) throw new IOException("The selected file exceeds the " + limit / (1024 * 1024) + " MiB limit.");
             complete = true;
             return destination.getAbsolutePath();
         } finally {

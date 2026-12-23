@@ -2750,6 +2750,12 @@ impl App {
         self.loading_assets.remove(&asset_id);
     }
 
+    /// The result of an asset that has finished loading, without fetching it.
+    pub(crate) fn loaded_asset<A: Asset>(&self, source: &A::Source) -> Option<A::Output> {
+        let asset_id = (TypeId::of::<A>(), hash(source));
+        self.loading_assets.get(&asset_id)?.downcast_ref::<CachedLoad<A::Output>>()?.get()
+    }
+
     /// Check whether an asset is present in GPUI's cache (loading or loaded),
     /// without fetching it.
     #[cfg(any(test, feature = "test-support"))]

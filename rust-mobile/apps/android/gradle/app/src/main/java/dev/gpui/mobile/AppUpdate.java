@@ -163,7 +163,7 @@ public final class AppUpdate {
     }
 
     private static boolean inUse() {
-        return GpuiInputActivity.isVisible() || NarratorPlaybackService.isServiceActive();
+        return GpuiInputActivity.isVisible() || PlaybackState.active;
     }
 
     private static boolean mayInstallQuietly(Context context) {
@@ -207,7 +207,11 @@ public final class AppUpdate {
             newestName = name;
         }
         if (newest == null || AppVersion.code(newestName) <= installedCode(context)) { deleteExcept(context, null); return; }
-        if (newestName.equals(readyName(context))) return;
+        if (newestName.equals(readyName(context))) {
+            // Speech was playing when it was last due to be installed.
+            if (!inUse()) appHidden(context);
+            return;
+        }
         prefs(context).edit().putString("found", newestName).apply();
         phase = "downloading";
         download(context, newest, newestName);

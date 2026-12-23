@@ -12,8 +12,17 @@ import java.util.List;
 final class ImeViewportProbe {
     private static native void nativeImeHeight(float logicalPixels);
     private static native void nativeTopInset(float logicalPixels);
+    private static native void nativeSafeInsets(float left, float right, float bottom);
+    private static native void nativeSystemDark(boolean dark);
+
+    /** The reader's theme can follow the system, which changes without a restart. */
+    static void systemDark(Activity activity) {
+        try { nativeSystemDark(ReaderPreferences.systemDark(activity)); }
+        catch (UnsatisfiedLinkError ignored) { /* Custom builds may omit the feature. */ }
+    }
 
     static void install(Activity activity) {
+        systemDark(activity);
         if (Build.VERSION.SDK_INT < 30) return;
         boolean trace = (activity.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0
                 && activity.getIntent().getBooleanExtra("narrator_test_ime_trace", false);
@@ -78,8 +87,14 @@ final class ImeViewportProbe {
             float logicalPixels = occlusion / density;
             int top = insets.getInsets(WindowInsets.Type.statusBars()
                     | WindowInsets.Type.displayCutout()).top;
+            // Navigation buttons sit at the bottom, or at a side in landscape.
+            android.graphics.Insets safe = insets.getInsets(WindowInsets.Type.navigationBars()
+                    | WindowInsets.Type.displayCutout());
             try {
                 nativeTopInset(Math.max(0, top - (position[1] - window.top)) / density);
+                nativeSafeInsets(Math.max(0, safe.left - (position[0] - window.left)) / density,
+                        Math.max(0, safe.right - (window.right - position[0] - view.getWidth())) / density,
+                        Math.max(0, safe.bottom - (window.bottom - position[1] - view.getHeight())) / density);
                 if (!samples.changed(logicalPixels)) return;
                 nativeImeHeight(logicalPixels);
             } catch (UnsatisfiedLinkError ignored) {

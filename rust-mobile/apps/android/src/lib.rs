@@ -74,6 +74,12 @@ mod follow_scroll;
 #[cfg(target_os = "android")]
 mod app_update;
 #[cfg(target_os = "android")]
+mod library_backup;
+#[cfg(target_os = "android")]
+mod diagnostics;
+#[cfg(any(target_os = "android", test))]
+mod notices;
+#[cfg(target_os = "android")]
 mod reading_settings;
 mod leokani_assets;
 #[cfg(any(test, all(target_os = "android", not(feature = "benchmark"))))]
@@ -112,6 +118,8 @@ mod timeline_runs;
 mod ime_viewport_probe;
 #[cfg(target_os = "android")]
 mod android {
+    mod about;
+    mod pictures;
     use crate::audio;
     use crate::player_icons::{player_icon, player_loading_icon, reader_header_icon, PlayerIcon, ReaderHeaderIcon};
     use base64::{Engine, engine::general_purpose::STANDARD};
@@ -256,6 +264,16 @@ mod android {
             Ok(())
         });
         if let Err(error) = result { log::warn!("Could not leave the reader: {error}"); }
+    }
+
+    /// A light tap under the finger for the main transport button.
+    fn tick() {
+        let _ = gpui_mobile::android::jni::with_env(|env| {
+            let activity = gpui_mobile::android::jni::activity(env)?;
+            env.call_method(&activity, jni::jni_str!("gpuiTick"), jni::jni_sig!("()V"), &[])
+                .map_err(|error| { env.exception_clear(); error.to_string() })?;
+            Ok(())
+        });
     }
 
     /// Keep a damaged or inaccessible library intact and explain why the
@@ -556,10 +574,13 @@ mod android {
         Book,
         /// The book's contents, opened from the chapter title and shown without the tabs.
         Contents,
+        About,
+        /// Licenses, opened from About.
+        Notices,
     }
 
     impl SettingsSection {
-        const ALL: [Self; 4] = [Self::Reading, Self::Playback, Self::Voice, Self::Book];
+        const ALL: [Self; 5] = [Self::Reading, Self::Playback, Self::Voice, Self::Book, Self::About];
 
         fn label(self) -> &'static str {
             match self {
@@ -568,6 +589,7 @@ mod android {
                 Self::Voice => "Voice",
                 Self::Book => "Imported",
                 Self::Contents => "Contents",
+                Self::About | Self::Notices => "About",
             }
         }
     }
@@ -582,7 +604,11 @@ mod android {
 
     fn reader_visible_size(viewport: gpui::Size<gpui::Pixels>) -> gpui::Size<gpui::Pixels> {
         #[cfg(feature = "reader-ime-viewport")]
-        return gpui::size(viewport.width, (viewport.height - px(crate::ime_viewport_probe::height())).max(px(0.)));
+        {
+            let (left, right) = crate::ime_viewport_probe::sides();
+            return gpui::size((viewport.width - px(left + right)).max(px(0.)),
+                (viewport.height - px(crate::ime_viewport_probe::height())).max(px(0.)));
+        }
         #[cfg(not(feature = "reader-ime-viewport"))]
         viewport
     }
@@ -594,6 +620,25 @@ mod android {
         return px(crate::ime_viewport_probe::top().max(24.));
         #[cfg(not(feature = "reader-ime-viewport"))]
         px(24.)
+    }
+
+    /// Navigation buttons and camera cutouts at the sides, which the reader keeps clear.
+    fn side_insets() -> (gpui::Pixels, gpui::Pixels) {
+        #[cfg(feature = "reader-ime-viewport")]
+        { let (left, right) = crate::ime_viewport_probe::sides(); return (px(left), px(right)); }
+        #[cfg(not(feature = "reader-ime-viewport"))]
+        (px(0.), px(0.))
+    }
+
+    /// Height of navigation buttons at the bottom. The thin gesture bar needs no
+    /// more than the usual padding, and an open keyboard covers both.
+    fn navigation_buttons_height() -> gpui::Pixels {
+        #[cfg(feature = "reader-ime-viewport")]
+        {
+            let height = crate::ime_viewport_probe::bottom();
+            if height > 32. && crate::ime_viewport_probe::height() == 0. { return px(height); }
+        }
+        px(0.)
     }
 
     enum BundledSkySetup {
@@ -664,9 +709,24 @@ mod android {
     }
 
     #[derive(Clone, Copy)]
-    enum LibraryImport {
+    /// What a notice above the library is about.
+    enum LibraryNotice {
         Epub,
-        WebBackup,
+        Backup,
+        Restored,
+        Open,
+        Remove,
+        Recovered,
+    }
+
+    /// One plain sentence for the reader. The log keeps the original.
+    fn import_problem(error: &str) -> String {
+        log::warn!("Library: {error}");
+        match reader_library::Problem::of(error) {
+            // The document picker's own messages are already plain.
+            reader_library::Problem::Other if error.starts_with("Android ") || error.starts_with("The selected ") => error.chars().take(200).collect(),
+            problem => problem.message().into(),
+        }
     }
 
     const FOOTER_SPEEDS: [(u32, &str); 6] = [(200, "2×"), (150, "1.5×"),
@@ -676,6 +736,8 @@ mod android {
         sentence: (usize, usize),
         start: usize,
         word: Option<usize>,
+        /// The sentence before had word times, so this one will too.
+        timed: bool,
     }
     struct Reader {
         book: Option<Arc<Book>>,
@@ -746,7 +808,7 @@ mod android {
         sleep_warning_dismissed: bool,
         loading: bool,
         load_epoch: crate::load_epoch::LoadEpoch,
-        library_import_error: Option<(u64, LibraryImport, String)>,
+        library_notice: Option<(u64, LibraryNotice, String)>,
         playing: bool,
         audio_waiting: bool,
         paused: bool,
@@ -869,6 +931,12 @@ mod android {
         follow_line: Option<FollowLine>,
         follow_scroll: crate::follow_scroll::FollowScroll,
         app_update: Option<crate::app_update::AppUpdate>,
+        backing_up: bool,
+        /// The result of the last backup, shown under its button.
+        backup_status: Option<String>,
+        open_notice: Option<usize>,
+        theme_follows_system: bool,
+        open_picture: Option<(Arc<Image>, gpui::SharedString)>,
         sentence_reveal: crate::sentence_reveal::SentenceReveal,
         reading_fallbacks: Option<gpui::FontFallbacks>,
         reading_font: &'static str,
@@ -882,6 +950,10 @@ mod android {
         leokani_consent_revision: u64,
         install_status: String,
         word_timing_installed: Option<bool>,
+        /// Phonon, Leokani and Sky, known once settings have opened.
+        missing_downloads: [bool; 3],
+        /// Chosen before its files were here; selected once they are.
+        voice_after_install: Option<audio::Voice>,
         timing_installed_during: Option<Arc<AtomicBool>>,
         install_percent: Option<u8>,
         #[cfg(feature = "benchmark")]
@@ -1129,6 +1201,10 @@ mod android {
                 }).await;
                 let _ = this.update(cx, |this, cx| {
                     let (result, appearance, follow, playback, voice) = result;
+                    if let Some(recovery) = this.library.recovery() {
+                        log::warn!("Library index recovered: {recovery:?}");
+                        this.library_notice = Some((0, LibraryNotice::Recovered, recovery.message()));
+                    }
                     // An import that finished while startup was reading wins.
                     if !this.imported_appearance_loaded {
                         this.imported_appearance = appearance;
@@ -1262,6 +1338,12 @@ mod android {
                         window.focus(&reader.speed_button_focus, cx);
                         cx.notify();
                         true
+                    } else if reader.open_picture.take().is_some() {
+                        cx.notify();
+                        true
+                    } else if reader.compact_tools_open && reader.settings_section == SettingsSection::Notices {
+                        reader.select_settings_section(SettingsSection::About, cx);
+                        true
                     } else if reader.compact_tools_open {
                         // Back also arrives as Escape. Only a keyboard user has a focused control to return to.
                         let keyboard = window.focused(cx).is_some();
@@ -1287,7 +1369,11 @@ mod android {
                         reader.invalidate_library_layout();
                         cx.notify();
                         true
+                    } else if reader.book.is_some() && (!reader.playing || reader.paused) && !event.keystroke.modifiers.modified() {
+                        reader.show_library(cx);
+                        true
                     } else if !event.keystroke.modifiers.modified() {
+                        // Speech keeps playing in the background.
                         leave_reader();
                         true
                     } else {
@@ -1364,7 +1450,7 @@ mod android {
                 sleep_warning_dismissed: false,
                 loading: false,
                 load_epoch: crate::load_epoch::LoadEpoch::default(),
-                library_import_error: None,
+                library_notice: None,
                 playing: false,
                 audio_waiting: false,
                 paused: false,
@@ -1485,6 +1571,11 @@ mod android {
                 follow_line: None,
                 follow_scroll: Default::default(),
                 app_update: None,
+                backing_up: false,
+                backup_status: None,
+                open_notice: None,
+                theme_follows_system: crate::reading_settings::theme_follows_system(),
+                open_picture: None,
                 sentence_reveal: crate::sentence_reveal::SentenceReveal::default(),
                 installing: false,
                 installing_bundled_sky: false,
@@ -1495,6 +1586,8 @@ mod android {
                 leokani_consent_revision: 0,
                 install_status: String::new(),
                 word_timing_installed: None,
+                missing_downloads: [false; 3],
+                voice_after_install: None,
                 timing_installed_during: None,
                 install_percent: None,
                 #[cfg(feature = "benchmark")]
@@ -1634,7 +1727,13 @@ mod android {
             let changes = crate::ime_viewport_probe::changes();
             cx.spawn(async move |this, cx| {
                 while changes.recv().await.is_ok() {
-                    if this.update(cx, |_, cx| cx.notify()).is_err() { break; }
+                    if this.update(cx, |this, cx| {
+                        let dark = this.reading_theme == crate::reader_theme::Theme::Dark;
+                        if this.theme_follows_system && dark != crate::ime_viewport_probe::system_dark() {
+                            this.reading_theme = crate::reading_settings::theme();
+                        }
+                        cx.notify();
+                    }).is_err() { break; }
                 }
             }).detach();
         }
@@ -2140,11 +2239,22 @@ mod android {
             }
         }
         fn set_reading_theme(&mut self, theme: crate::reader_theme::Theme, cx: &mut Context<Self>) {
-            if self.reading_theme == theme { return; }
+            if self.reading_theme == theme && !self.theme_follows_system { return; }
             if let Err(error) = crate::reading_settings::set_theme(theme) {
                 self.status = format!("Could not save theme: {error}");
             } else {
                 self.reading_theme = theme;
+                self.theme_follows_system = false;
+            }
+            cx.notify();
+        }
+        fn follow_system_theme(&mut self, cx: &mut Context<Self>) {
+            if self.theme_follows_system { return; }
+            if let Err(error) = crate::reading_settings::follow_system_theme() {
+                self.status = format!("Could not save theme: {error}");
+            } else {
+                self.theme_follows_system = true;
+                self.reading_theme = crate::reading_settings::theme();
             }
             cx.notify();
         }
@@ -2158,6 +2268,7 @@ mod android {
                 Ok(()) => {
                     let size_changed = self.reading_text_size != size;
                     self.reading_theme = theme;
+                    self.theme_follows_system = false;
                     self.reading_text_size = size;
                     if size_changed { self.list_state.remeasure(); }
                     self.status = crate::playback_status::APPEARANCE_APPLIED.into();
@@ -2347,10 +2458,13 @@ mod android {
                 let revision = self.install_revision;
                 self.word_timing_installed = None;
                 cx.spawn(async move |this, cx| {
-                    let installed = cx.background_executor().spawn(async { audio::word_timing_files_installed() }).await;
+                    let (installed, missing) = cx.background_executor().spawn(async {
+                        (audio::word_timing_files_installed(), audio::missing_downloads())
+                    }).await;
                     let _ = this.update(cx, |this, cx| {
                         if this.compact_tools_open && this.sleep_display_generation == generation && this.install_revision == revision {
                             this.word_timing_installed = Some(installed);
+                            this.missing_downloads = missing;
                             cx.notify();
                         }
                     });
@@ -2637,7 +2751,7 @@ mod android {
             let note = &book.navigation.notes[index];
             let label = book.note_label(note);
             let text = SharedString::from(book.note_text(note));
-            let button = |id: &'static str, label: &'static str| div().id(id).min_w(px(44.)).min_h(px(44.)).px_2()
+            let button = |id: &'static str, label: &'static str| div().id(id).min_w(px(48.)).min_h(px(48.)).px_2()
                 .flex().flex_shrink_0().items_center().justify_center().text_color(rgb(palette.accent))
                 .role(gpui::Role::Button).focusable().focus_visible(move |style| style.border_2().border_color(rgb(palette.accent)))
                 .aria_label(label);
@@ -2996,6 +3110,7 @@ mod android {
             }).detach();
         }
         fn rebuild_blocks(&mut self, cx: &mut Context<Self>) {
+            self.release_pictures(cx);
             self.observe_alignment_history();
             #[cfg(all(feature = "reader-chapter-preload", any(not(feature = "benchmark"), feature = "benchmark-sentence-cache")))]
             if !self.playing { self.refresh_chapter_preload(cx); }
@@ -3277,13 +3392,24 @@ mod android {
                 let start = self.book.as_ref()
                     .and_then(|book| book.chapters.get(self.chapter))
                     .and_then(|chapter| crate::reading_layout::target_offset(chapter, self.sentence_index))?;
-                self.follow_line = Some(FollowLine { sentence, start, word: None });
+                let timed = self.follow_line.as_ref().is_some_and(|line| line.word.is_some());
+                self.follow_line = Some(FollowLine { sentence, start, word: None, timed });
             }
             let line = self.follow_line.as_mut()?;
             if let Some(word) = self.active_word.as_ref().filter(|word| word.start >= line.start) {
                 line.word = Some(word.start);
             }
-            Some((line.word.unwrap_or(line.start), line.word.is_some()))
+            Some((line.word.unwrap_or(line.start), line.timed || line.word.is_some()))
+        }
+        fn follow_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+            use crate::follow_scroll::Frame;
+            let row = self.block_for_sentence(self.sentence_index);
+            match self.follow_scroll.frame(&self.list_state, self.follow_reading && self.playing, row,
+                self.highlight_motion, window.scale_factor()) {
+                Frame::Draw => cx.notify(),
+                Frame::Wait => cx.on_next_frame(window, |this, window, cx| this.follow_frame(window, cx)),
+                Frame::Rest => {}
+            }
         }
         /// Resuming follow must reveal the selected sentence even when its
         /// paragraph already intersects the viewport and has no word timing.
@@ -3449,6 +3575,7 @@ mod android {
                                 .when_some(recent_book, |view, entry| {
                                     let resume = entry.clone();
                                     let open = entry.clone();
+                                    let entry_for_card = entry.clone();
                                     let resume_id = entry.id.clone();
                                     let open_id = entry.id.clone();
                                     let resume_reader = cx.weak_entity();
@@ -3478,8 +3605,8 @@ mod android {
                                     });
                                     let details = if compact {
                                         let byline = match (entry.author.is_empty(), last_read) {
-                                            (false, Some(time)) => format!("{} · Last read {time}", entry.author),
-                                            (true, Some(time)) => format!("Last read {time}"),
+                                            (false, Some(time)) => format!("{} · Last read {}", entry.author, time.replacen("Just", "just", 1)),
+                                            (true, Some(time)) => format!("Last read {}", time.replacen("Just", "just", 1)),
                                             (_, None) => entry.author,
                                         };
                                         div().flex_1().min_w_0().flex().items_center().gap(px(10.)).child(cover)
@@ -3494,14 +3621,16 @@ mod android {
                                                 .child(div().flex_1().min_w_0().child(title)
                                                     .child(div().text_sm().text_color(rgb(palette.muted)).child(entry.author))))
                                             .children(progress)
-                                            .when_some(last_read, |card, time| card.child(div().pt_2().text_sm().text_color(rgb(palette.muted)).child(format!("Last read {time}"))))
+                                            .when_some(last_read, |card, time| card.child(div().pt_2().text_sm().text_color(rgb(palette.muted)).child(format!("Last read {}", time.replacen("Just", "just", 1)))))
                                     };
+                                    let card_entry = entry_for_card;
                                     view.child(div().id("continue-reading").mb_4().p_4().rounded_md().bg(rgb(palette.bar))
                                         .when(compact, |card| card.mb_2().p(px(10.)).flex().items_center().gap(px(12.)))
-                                        .child(details)
+                                        .child(div().id("continue-details").when(compact, |details| details.flex_1().min_w_0()).child(details)
+                                            .on_click(cx.listener(move |this, _, _, cx| this.load_book(card_entry.clone(), false, cx))))
                                         .child(div().flex().flex_row().gap_3().pt_3()
                                             .when(compact, |actions| actions.pt_0().w(px(192.)).flex_shrink_0().gap(px(8.)).text_size(px(16.)))
-                                            .child(div().id("continue-resume").flex_1().min_w_0().min_h(px(44.)).px_2().rounded_md()
+                                            .child(div().id("continue-resume").flex_1().min_w_0().min_h(px(48.)).px_2().rounded_md()
                                                 .when(compact, |button| button.px(px(5.)))
                                                 .role(gpui::Role::Button).focusable().aria_label(resume_label).aria_disabled(self.removing)
                                                 .flex().items_center().justify_center().bg(rgb(palette.button)).text_color(rgb(palette.button_text))
@@ -3510,7 +3639,7 @@ mod android {
                                                     let _ = resume_reader.update(cx, |this, cx| this.open_accessible_library_book(&resume_id, true, cx));
                                                 })
                                                 .on_click(cx.listener(move |this, _, _, cx| this.load_book(resume.clone(), true, cx))))
-                                            .child(div().id("continue-open").flex_1().min_w_0().min_h(px(44.)).px_2().rounded_md()
+                                            .child(div().id("continue-open").flex_1().min_w_0().min_h(px(48.)).px_2().rounded_md()
                                                 .when(compact, |button| button.px(px(5.)))
                                                 .role(gpui::Role::Button).focusable().aria_label(open_label).aria_disabled(self.removing)
                                                 .flex().items_center().justify_center().text_color(rgb(palette.accent))
@@ -3522,16 +3651,21 @@ mod android {
                                 })
                                 .when_some(self.app_update.as_ref().filter(|update| update.waits_for_tap() && !update.local_build())
                                     .and_then(|update| update.action()), |view, action| view.child(
-                                        div().id("library-app-update").min_h(px(44.)).mb_3().px_4().rounded_md().flex().items_center().justify_between()
+                                        div().id("library-app-update").min_h(px(48.)).mb_3().px_4().rounded_md().flex().items_center().justify_between()
                                             .bg(rgb(palette.bar)).text_sm().role(gpui::Role::Button).focusable()
                                             .aria_label(format!("A new version is ready. {action}"))
                                             .child("A new version is ready")
                                             .child(div().text_color(rgb(palette.accent)).child(action))
                                             .on_click(cx.listener(|this, _, _, cx| this.act_on_app_update(cx)))))
+                                .when(entries.is_empty() && !self.loading, |view| view.child(div().py_4().flex().flex_col().gap_2()
+                                    .child(div().text_lg().text_color(rgb(palette.text)).child("Listen to your books"))
+                                    .child(div().text_sm().text_color(rgb(palette.muted))
+                                        .child("Narrator reads EPUB books aloud and highlights each word. Add a book from this phone, or share one to Narrator from another app."))
+                                    .child(div().text_sm().text_color(rgb(palette.muted)).child("Everything stays on this phone."))))
                                 .child(div()
                                     .when(compact, |actions| actions.flex().items_center().gap_3())
                                     .child(div().id("open").min_h(px(52.)).rounded_md()
-                                        .when(compact, |button| button.min_h(px(44.)).flex_1())
+                                        .when(compact, |button| button.min_h(px(48.)).flex_1())
                                         .when(!compact, |button| button.w_full())
                                         .role(gpui::Role::Button).focusable().aria_label(if self.loading { "Cancel opening" } else { "Add an EPUB" })
                                         .flex().items_center().justify_center().bg(rgb(palette.button)).text_color(rgb(palette.button_text))
@@ -3541,18 +3675,25 @@ mod android {
                                             else { this.open(cx); }
                                         })))
                                     .child(div().id("import-backup")
-                                        .role(gpui::Role::Button).focusable().aria_label("Import web backup")
-                                        .when(compact, |button| button.min_h(px(44.)).flex_1().flex().items_center().justify_center())
+                                        .role(gpui::Role::Button).focusable().aria_label("Restore a backup")
+                                        .when(compact, |button| button.min_h(px(48.)).flex_1().flex().items_center().justify_center())
                                         .when(!compact, |button| button.py_3())
-                                        .text_color(rgb(palette.accent)).child("Import web backup")
+                                        .text_color(rgb(palette.accent)).child("Restore a backup")
                                         .on_click(cx.listener(|this, _, _, cx| this.import_backup(cx)))))
                                 .when(!entries.is_empty(), |view| view.child(div().pt_3().pb_2().text_sm()
                                     .when(compact, |heading| heading.pt(px(4.)).pb(px(4.)).text_xs().line_height(px(16.)))
                                     .text_color(rgb(palette.muted)).child("YOUR LIBRARY")))).into_any_element();
             }
             let Some(books) = entries.chunks(self.library_columns).nth(index - 1) else {
-                return div().px_5().pb_8().text_lg()
-                    .when(!self.loading, |footer| footer.child(self.status.clone())).into_any_element();
+                return div().px_5().pb_8()
+                    .when(!self.loading && !self.status.is_empty(), |footer| footer.child(div().pt_2().text_color(rgb(palette.muted)).child(self.status.clone())))
+                    .when_some(self.app_update.as_ref(), |footer, update| footer.child(
+                        div().id("library-version").min_h(px(48.)).pt_2().flex().items_center().justify_center().text_sm()
+                            .text_color(rgb(palette.muted)).role(gpui::Role::Button).focusable()
+                            .aria_label(format!("Narrator {}. Opens About", update.version))
+                            .child(format!("Narrator {}", update.version))
+                            .on_click(cx.listener(|this, _, _, cx| this.open_about(cx)))))
+                    .into_any_element();
             };
             let library_cover_height = cover_height;
             (div().w(width).flex().flex_row().items_start().gap_3().children(books.iter().cloned().map(|entry| {
@@ -3602,18 +3743,18 @@ mod android {
                                                 .child(div().text_sm().text_color(rgb(palette.muted)).child(author)))
                                             .when(!pending, |card| card.child(div().id(format!("remove-book-{id}"))
                                                 .role(gpui::Role::Button).focusable().aria_label(remove_label).aria_disabled(self.removing)
-                                                .min_h(px(44.)).flex().items_center().text_sm().text_color(rgb(palette.accent)).child("Remove")
+                                                .min_h(px(48.)).flex().items_center().text_xs().text_color(rgb(palette.muted)).child("Remove")
                                                 .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
                                                     let _ = accessible_reader.update(cx, |this, cx| this.request_book_removal(&accessible_request_id, true, cx));
                                                 })
                                                 .on_click(cx.listener(move |this, _, _, cx| this.request_book_removal(&request_id, false, cx)))))
                                             .when(pending, |card| card.child(div().flex().flex_col().gap_2().text_sm()
                                                 .child("Remove this book and its saved reading position?")
-                                                .child(div().id(format!("confirm-remove-{confirm_id}")).min_h(px(44.)).flex().items_center()
+                                                .child(div().id(format!("confirm-remove-{confirm_id}")).min_h(px(48.)).flex().items_center()
                                                     .role(gpui::Role::Button).focusable().aria_label(confirm_label).aria_disabled(self.removing)
                                                     .child("Remove book")
                                                     .on_click(cx.listener(move |this, _, _, cx| this.remove_book(confirm_id.clone(), cx))))
-                                                .child(div().id("cancel-remove").min_h(px(44.)).flex().items_center().child("Cancel")
+                                                .child(div().id("cancel-remove").min_h(px(48.)).flex().items_center().child("Cancel")
                                                     .role(gpui::Role::Button).focusable().aria_label("Cancel removal").aria_disabled(self.removing)
                                                     .on_click(cx.listener(|this, _, _, cx| { this.remove_pending = None; this.invalidate_library_layout(); cx.notify(); })))))
                                     })).children((books.len()..self.library_columns).map(|_| div().flex_1()))).px_5().into_any_element()
@@ -3896,7 +4037,7 @@ mod android {
             }).detach();
         }
         fn cancel_loading(&mut self) {
-            self.library_import_error = None;
+            self.library_notice = None;
             if self.loading {
                 self.load_epoch.cancel();
                 self.loading = false;
@@ -4030,7 +4171,10 @@ mod android {
                             }
                             "Book removed from library.".into()
                         },
-                        Err(error) => format!("Could not completely remove book: {error}"),
+                        Err(error) => {
+                            this.library_notice = Some((epoch, LibraryNotice::Remove, import_problem(&error)));
+                            String::new()
+                        }
                     };
                     this.refresh_recent_preview(cx);
                     cx.notify();
@@ -4124,7 +4268,11 @@ mod android {
                             this.persist_progress(cx);
                             if autoplay { this.toggle_play(cx); }
                         }
-                        Err(e) => { this.status = e; this.refresh_empty_library_after_picker(cx); }
+                        Err(e) => {
+                            this.status.clear();
+                            this.library_notice = Some((load_epoch, LibraryNotice::Open, import_problem(&e)));
+                            this.refresh_empty_library_after_picker(cx);
+                        }
                     }
                     cx.notify();
                 });
@@ -4184,7 +4332,7 @@ mod android {
             let accessible_recover = recover.clone();
             let label = if restart { "Restart playback for word timing" } else { "Download word timing" };
             let id = if restart { "reader-restart-word-timing" } else { "reader-download-word-timing" };
-            div().id((id, revision as usize)).min_h(px(44.))
+            div().id((id, revision as usize)).min_h(px(48.))
                 .flex().items_center().text_color(rgb(self.reading_theme.palette().accent))
                 .role(gpui::Role::Button).focusable().aria_label(label).child(label)
                 .on_click(move |_, _, cx| recover(cx))
@@ -4241,7 +4389,7 @@ mod android {
                 });
             };
             let accessible_cancel = cancel.clone();
-            div().id(format!("reader-cancel-install-{revision}")).min_h(px(44.)).min_w(px(44.))
+            div().id(format!("reader-cancel-install-{revision}")).min_h(px(48.)).min_w(px(48.))
                 .flex().items_center().text_color(rgb(self.reading_theme.palette().accent))
                 .role(gpui::Role::Button).focusable().aria_label(label).child(label)
                 .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| accessible_cancel(cx))
@@ -4260,7 +4408,7 @@ mod android {
                 let accessible_reader = click_reader.clone();
                 let click_book = book.clone();
                 let accessible_book = book.clone();
-                row = row.child(div().id(id).min_h(px(44.)).flex().items_center()
+                row = row.child(div().id(id).min_h(px(48.)).flex().items_center()
                     .role(gpui::Role::Button).focusable().aria_label(accessible_label).child(label)
                     .on_click(move |_, _, cx| { let _ = click_reader.update(cx, |this, cx|
                         this.install_missing_voice(&click_book, chapter, revision, sky, cx)); })
@@ -4287,7 +4435,7 @@ mod android {
             self.leokani_consent = None;
             if accept && !self.installing {
                 self.start_voice_install(true, false, false, cx);
-            } else { cx.notify(); }
+            } else { self.voice_after_install = None; cx.notify(); }
         }
         fn start_voice_install(&mut self, leokani: bool, sky: bool, aligner_only: bool, cx: &mut Context<Self>) {
             #[cfg(all(feature = "reader-preload-alignment-handoff", any(not(feature = "benchmark"), feature = "benchmark-sentence-cache")))]
@@ -4355,7 +4503,7 @@ mod android {
                 }
             }).detach();
             cx.spawn(async move |this, cx| {
-                let (result, timing_files_installed) = cx
+                let (result, timing_files_installed, missing_downloads) = cx
                     .background_executor()
                     .spawn(async move {
                         #[cfg(all(feature = "reader-chapter-preload", any(not(feature = "benchmark"), feature = "benchmark-sentence-cache")))]
@@ -4368,10 +4516,10 @@ mod android {
                         if let Err(error) = preload_barrier.wait() {
                             audio::cancel_install();
                             let _ = audio::install_models(leokani, leokani, sky, aligner_only);
-                            return (Err(error.to_string()), audio::word_timing_files_installed());
+                            return (Err(error.to_string()), audio::word_timing_files_installed(), audio::missing_downloads());
                         }
                         let result = audio::install_models(leokani, leokani, sky, aligner_only);
-                        (result, audio::word_timing_files_installed())
+                        (result, audio::word_timing_files_installed(), audio::missing_downloads())
                     })
                     .await;
                 let _ = this.update(cx, |this, cx| {
@@ -4387,7 +4535,9 @@ mod android {
                     this.install_percent = None;
                     this.install_revision = this.install_revision.wrapping_add(1);
                     this.word_timing_installed = Some(timing_files_installed);
+                    this.missing_downloads = missing_downloads;
                     let installed = result.is_ok();
+                    let chosen = this.voice_after_install.take();
                     if installed && (leokani || sky) && crate::playback_status::offers_voice_install(
                         &this.status, this.voice == audio::Voice::Auto) {
                         this.status.clear();
@@ -4414,6 +4564,7 @@ mod android {
                         this.toggle_play(cx);
                         return;
                     }
+                    if let Some(voice) = chosen.filter(|_| installed && !cancelled) { this.set_voice(voice, cx); }
                     #[cfg(all(feature = "reader-chapter-preload", any(not(feature = "benchmark"), feature = "benchmark-sentence-cache")))]
                     if !this.playing { this.refresh_chapter_preload(cx); }
                     // A probe can load two models and run inference for a long
@@ -4448,6 +4599,7 @@ mod android {
         }
 
         fn toggle_play(&mut self, cx: &mut Context<Self>) {
+            tick();
             self.toggle_play_with_buffer(true, cx);
         }
 
@@ -5497,8 +5649,7 @@ mod android {
                         this.status = match result {
                             Ok(audio::PlaybackEnd::Finished) => "Playback finished.".into(),
                             Ok(audio::PlaybackEnd::Cancelled) => "Playback stopped.".into(),
-                            Err(e) if e == "no pronounceable text" => "A sentence could not be spoken.".into(),
-                            Err(e) => e,
+                            Err(e) => crate::playback_status::playback_problem(&e),
                         };
                         if final_position.is_some() || failed_position.is_some() { let _ = this.persist_progress(cx); }
                         if this.status == crate::playback_status::NO_VOICE_INSTALLED && this.set_up_bundled_sky(!this.paused, cx) {
@@ -5531,15 +5682,16 @@ mod android {
             })
             .detach();
         }
-        fn respond_to_library_import_error(&mut self, epoch: u64, retry: bool, cx: &mut Context<Self>) {
-            let Some((current, kind, _)) = self.library_import_error.as_ref() else { return; };
+        fn respond_to_library_notice(&mut self, epoch: u64, retry: bool, cx: &mut Context<Self>) {
+            let Some((current, kind, _)) = self.library_notice.as_ref() else { return; };
             if *current != epoch || self.book.is_some() || self.loading || self.removing { return; }
             let kind = *kind;
-            self.library_import_error = None;
+            self.library_notice = None;
             if retry {
                 match kind {
-                    LibraryImport::Epub => self.open(cx),
-                    LibraryImport::WebBackup => self.import_backup(cx),
+                    LibraryNotice::Epub => self.open(cx),
+                    LibraryNotice::Backup => self.import_backup(cx),
+                    LibraryNotice::Restored | LibraryNotice::Open | LibraryNotice::Remove | LibraryNotice::Recovered => cx.notify(),
                 }
             } else {
                 cx.notify();
@@ -5556,7 +5708,7 @@ mod android {
                 return;
             }
             self.cancel_loading();
-            self.library_import_error = None;
+            self.library_notice = None;
             self.cancel_library_work();
             #[cfg(all(feature = "reader-chapter-preload", any(not(feature = "benchmark"), feature = "benchmark-sentence-cache")))]
             { self.cancel_chapter_preload(); }
@@ -5628,6 +5780,7 @@ mod android {
                     this.loading = false;
                     match result {
                         Ok(Some((mut entry, book, speech_index, mut entries))) => {
+                            let left_out = book.unreadable_chapters;
                             let pending = pending.filter(|(id, _)| this.save_order.1.lock().ok()
                                 .is_some_and(|revisions| crate::pending_progress::revision_is_current(&revisions, id, pending_revision)));
                             crate::pending_progress::overlay(std::slice::from_mut(&mut entry), pending.clone());
@@ -5653,7 +5806,12 @@ mod android {
                             this.sentence_index = sentence;
                             this.book_key = Some(entry.id);
                             this.entries = entries;
-                            this.status.clear();
+                            this.status = match left_out {
+                                0 if this.entries.len() == 1 => "Tap any sentence to listen from there.".into(),
+                                0 => String::new(),
+                                1 => "1 damaged chapter was left out.".into(),
+                                count => format!("{count} damaged chapters were left out."),
+                            };
                             this.played_sentences = Arc::new(std::collections::BTreeSet::new());
                             this.cover_epoch.cancel();
                             this.cover_attempt = None;
@@ -5672,9 +5830,8 @@ mod android {
                             this.refresh_empty_library_after_picker(cx);
                         }
                         Err(e) => {
-                            log::warn!("Could not open EPUB: {e}");
                             this.status.clear();
-                            this.library_import_error = Some((load_epoch, LibraryImport::Epub, e.chars().take(200).collect()));
+                            this.library_notice = Some((load_epoch, LibraryNotice::Epub, import_problem(&e)));
                             this.refresh_empty_library_after_picker(cx);
                         }
                     }
@@ -5685,48 +5842,34 @@ mod android {
         }
 
         fn import_backup(&mut self, cx: &mut Context<Self>) {
-            if self.book.is_some() || self.loading || self.removing { return; }
-            self.library_import_error = None;
+            if self.book.is_some() || self.loading || self.removing || self.backing_up { return; }
+            self.compact_tools_open = false;
+            self.library_notice = None;
             self.cancel_library_work();
             let load_epoch = self.load_epoch.begin();
             self.loading = true;
-            self.status = "Choose a Narrator library backup…".into();
+            self.status = "Choose a backup…".into();
             let library = self.library.clone();
             cx.notify();
             cx.spawn(async move |this, cx| {
-                let result = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let options = gpui_mobile::packages::file_selector::OpenFileOptions {
-                            accept_type_groups: vec![
-                                gpui_mobile::packages::file_selector::TypeGroup {
-                                    label: "Narrator backup".into(),
-                                    mime_types: vec!["application/json".into()],
-                                    ..Default::default()
-                                },
-                            ],
-                            ..Default::default()
-                        };
-                        let Some(file) = gpui_mobile::packages::file_selector::open_file(&options)?
-                        else {
-                            return Ok::<_, String>(None);
-                        };
-                        let bytes = std::fs::read(&file.path).map_err(|e| e.to_string());
-                        let _ = std::fs::remove_file(&file.path);
-                        let report = library.import_web_backup(&bytes?)?;
-                        let preferences = library.web_preferences().ok().flatten();
-                        let appearance = preferences.as_ref().and_then(reader_library::web_appearance::from_preferences);
-                        let follow = preferences.as_ref().and_then(reader_library::web_appearance::follow_from_preferences);
-                        let playback = preferences.as_ref().and_then(reader_library::web_appearance::playback_from_preferences);
-                        let voice = preferences.as_ref().and_then(reader_library::web_appearance::voice_from_preferences);
-                        Ok(Some((report, library.books()?, appearance, follow, playback, voice)))
-                    })
-                    .await;
+                let result = cx.background_executor().spawn(async move {
+                    let Some(restored) = crate::library_backup::restore(&library)? else { return Ok::<_, String>(None); };
+                    let preferences = library.web_preferences().ok().flatten();
+                    let appearance = preferences.as_ref().and_then(reader_library::web_appearance::from_preferences);
+                    let follow = preferences.as_ref().and_then(reader_library::web_appearance::follow_from_preferences);
+                    let playback = preferences.as_ref().and_then(reader_library::web_appearance::playback_from_preferences);
+                    let voice = preferences.as_ref().and_then(reader_library::web_appearance::voice_from_preferences);
+                    Ok(Some((restored, library.books()?, appearance, follow, playback, voice)))
+                }).await;
                 let _ = this.update(cx, |this, cx| {
+                    if let Ok(Some((restored, ..))) = &result {
+                        if restored.settings { this.reload_settings(cx); }
+                    }
                     if !this.load_epoch.is_current(load_epoch) { return; }
                     this.loading = false;
+                    this.status.clear();
                     match result {
-                        Ok(Some((report, entries, appearance, follow, playback, voice))) => {
+                        Ok(Some((restored, entries, appearance, follow, playback, voice))) => {
                             this.entries = entries;
                             this.refresh_recent_preview(cx);
                             this.imported_appearance = appearance;
@@ -5734,21 +5877,17 @@ mod android {
                             this.imported_playback = playback;
                             this.imported_voice = voice;
                             this.imported_appearance_loaded = true;
-                            this.status = format!(
-                                "Imported {} books; {} already in library.{}",
-                                report.added, report.already_present,
-                                if appearance.is_some() || follow.is_some() || playback.is_some()
-                                    || (cfg!(feature = "experimental-sky") && voice.is_some()) { " Imported settings can be applied in reader settings." } else { "" }
-                            );
+                            let mut message = restored.report.message();
+                            if restored.settings { message.push_str(" Your settings are restored."); }
+                            else if appearance.is_some() || follow.is_some() || playback.is_some()
+                                || (cfg!(feature = "experimental-sky") && voice.is_some()) {
+                                message.push_str(" Settings from the web reader are under Settings, Imported.");
+                            }
+                            this.library_notice = Some((load_epoch, LibraryNotice::Restored, message));
                         }
-                        Ok(None) => {
-                            this.status = "Import cancelled.".into();
-                            this.refresh_empty_library_after_picker(cx);
-                        }
+                        Ok(None) => this.refresh_empty_library_after_picker(cx),
                         Err(e) => {
-                            log::warn!("Could not import web backup: {e}");
-                            this.status.clear();
-                            this.library_import_error = Some((load_epoch, LibraryImport::WebBackup, e.chars().take(200).collect()));
+                            this.library_notice = Some((load_epoch, LibraryNotice::Backup, import_problem(&e)));
                             this.refresh_empty_library_after_picker(cx);
                         }
                     }
@@ -5759,16 +5898,20 @@ mod android {
         }
     }
     impl Render for Reader {
-        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let (left, right) = side_insets();
+            let background = self.reading_theme.palette().background;
+            let page = self.render_page(window, cx);
+            if left + right == px(0.) { return page; }
+            div().size_full().pl(left).pr(right).bg(rgb(background)).child(page).into_any_element()
+        }
+    }
+    impl Reader {
+        fn render_page(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
             let follow_place = if self.follow_reading && self.playing { self.follow_place() } else { None };
             let follow_distance = self.follow_scroll.distance();
             if self.follow_scroll.schedule(follow_place.is_some()) {
-                cx.on_next_frame(_window, |this, _, cx| {
-                    let row = this.block_for_sentence(this.sentence_index);
-                    if this.follow_scroll.frame(&this.list_state, this.follow_reading && this.playing, row, this.highlight_motion) {
-                        cx.notify();
-                    }
-                });
+                cx.on_next_frame(_window, |this, window, cx| this.follow_frame(window, cx));
             }
             let same_chapter_book = match (&self.chapter_control_book, &self.book) {
                 (None, None) => true,
@@ -5800,8 +5943,9 @@ mod android {
             // until those dimensions are separated from the text scale;
             // reading text still follows the full system scale below.
             _window.set_rem_size(px(16. * font_scale.min(1.25)));
-            let viewport = _window.viewport_size();
-            let seek_viewport = reader_visible_size(viewport);
+            let window_size = _window.viewport_size();
+            let seek_viewport = reader_visible_size(window_size);
+            let viewport = gpui::size(seek_viewport.width, window_size.height);
             if self.timeline_drag.as_ref().is_some_and(|drag| drag.viewport != seek_viewport) {
                 self.set_timeline_drag(None);
             }
@@ -5812,7 +5956,7 @@ mod android {
             let keyboard_visible = visible_height < viewport.height;
             let compact = visible_height < px(600.) || viewport.width < px(340.);
             let wide_short_window = !keyboard_visible && viewport.width >= px(544.);
-            let short_landscape = self.book.is_some() && wide_short_window && visible_height <= px(360.);
+            let short_landscape = self.book.is_some() && wide_short_window && visible_height < px(480.);
             let compact_library = wide_short_window && visible_height < px(260.);
             let compact_chapter_heading = short_landscape && visible_height <= px(260.);
             let details_in_reading_pane = compact_chapter_heading && self.timeline_details_open && !self.search_open;
@@ -5824,7 +5968,7 @@ mod android {
             // including taller phones with room for the regular reading header.
             let compact_player = compact || viewport.width < px(768.);
             let player_gutter = px(if short_landscape { 12. } else { 16. });
-            let inline_chapter_stats = viewport.width >= px(768.) && visible_height > px(360.) && !keyboard_visible;
+            let inline_chapter_stats = viewport.width >= px(768.) && !short_landscape && !keyboard_visible;
             let label_sentence_controls = player_width >= px(320.);
             let min_control_width = px(44.);
             let full_control_width = px(48.);
@@ -5913,7 +6057,7 @@ mod android {
                 };
                 let install_accessibly = install.clone();
                 div().id(format!("model-download-{generation}-{revision}-{enabled}-{index}"))
-                    .min_h(px(44.)).px_3().rounded_md().flex().items_center()
+                    .min_h(px(48.)).px_3().rounded_md().flex().items_center()
                     .bg(rgb(palette.background)).text_color(rgb(if enabled { palette.text } else { palette.muted }))
                     .role(gpui::Role::Button).focusable().aria_label(label).aria_disabled(!enabled)
                     .when(settings_keyboard && enabled, settings_control)
@@ -5921,7 +6065,7 @@ mod android {
                     .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| install_accessibly(cx))
                     .on_click(move |_, _, cx| install(cx))
             };
-            let system_navigation_padding = px(21.);
+            let system_navigation_padding = px(21.).max(navigation_buttons_height());
             let status_bar_height = status_bar_height();
             let can_previous_chapter = self.adjacent_chapter(false).is_some();
             let can_next_chapter = self.adjacent_chapter(true).is_some();
@@ -5964,7 +6108,7 @@ mod android {
                 && crate::playback_status::transport_loading(
                     self.playing, self.paused, pending_play, voice_loading.is_some() || bundled_sky_loading, &self.status);
             // The extra 4 dp of button height comes from the bottom padding.
-            let transport_bottom_padding = px(20. * font_scale.min(1.25) - 4.).max(px(0.));
+            let transport_bottom_padding = px(20. * font_scale.min(1.25) - 4.).max(navigation_buttons_height());
             // Keep transport targets anchored when voice setup starts, advances or finishes.
             let loading_row = voice_loading.filter(|_| !tight_ime && self.book.is_some()).map(|stage| {
                 let percent = stage.percent();
@@ -6050,6 +6194,7 @@ mod android {
                         .line_height(px(28. * font_scale)).font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(palette.heading))
                 };
+                let picture_reader = cx.weak_entity();
                 list(self.list_state.clone(), move |index, _, _| {
                     if index == blocks.len() {
                         let Some(book) = reveal_book.clone() else { return div().into_any_element(); };
@@ -6066,7 +6211,7 @@ mod android {
                             let accessible_reader = reader.clone();
                             let accessible_book = book.clone();
                             footer = footer.child(div().id(format!("continue-next-chapter-{chapter_control_revision}"))
-                                .min_h(px(44.)).px_5().flex().items_center().justify_center().rounded_md()
+                                .min_h(px(48.)).px_5().flex().items_center().justify_center().rounded_md()
                                 .max_w_full().role(gpui::Role::Button).aria_label(next.clone())
                                 .when(!reader_controls_blocked, |button| button.focusable())
                                 .aria_disabled(reader_controls_blocked)
@@ -6288,20 +6433,29 @@ mod android {
                             } else if let Some((start, end)) = follow_local {
                                 let list = follow_list.clone();
                                 let distance = follow_distance.clone();
+                                let text_end = text.len();
                                 // An item may be constructed only to measure it; observe
                                 // the canvas paint instead, after actual text prepaint.
                                 row.child(gpui::canvas(
                                     |_, _, _| (),
-                                    move |_, (), _, _| {
+                                    move |bounds, (), _, _| {
                                         let Some(position) = follow_layout.position_for_index(start) else { return; };
                                         let viewport = list.viewport_bounds();
-                                        let line_height = follow_layout.line_height();
+                                        let line_height = f32::from(follow_layout.line_height());
                                         let sentence_height = end.and_then(|end| follow_layout.position_for_index(end))
-                                            .map(|end| f32::from(end.y - position.y + line_height));
+                                            .map(|end| f32::from(end.y - position.y) + line_height);
+                                        let place = |at: gpui::Point<gpui::Pixels>| (f32::from(at.x), f32::from(at.y));
+                                        let drift = if motion {
+                                            follow_layout.position_for_index(0).zip(follow_layout.position_for_index(text_end))
+                                                .map_or(0., |(first, last)| crate::reading_follow::drift(place(position),
+                                                    start as f32 / text_end.max(1) as f32, line_height,
+                                                    place(first), place(last), [bounds.left().into(), bounds.top().into(),
+                                                        bounds.right().into(), bounds.bottom().into()]))
+                                        } else { 0. };
                                         distance.set(crate::reading_follow::line_delta(
-                                            position.y.into(), line_height.into(), sentence_height,
+                                            position.y.into(), line_height, sentence_height,
                                             viewport.top().into(), viewport.bottom().into(), follow_position,
-                                        ));
+                                        ).map(|delta| (delta + drift, line_height)));
                                     },
                                 ).absolute().inset_0())
                             } else { row };
@@ -6320,8 +6474,13 @@ mod android {
                             // height as its pending placeholder. Positioning
                             // the image within it avoids late intrinsic aspect
                             // ratio layout shifting the reading position.
-                            Some(image) => div()
+                            Some(image) => { let shown = (image.clone(), gpui::SharedString::from(alt.clone())); div()
                                 .id(("reading-illustration", index))
+                                .aria_description("Opens the picture")
+                                .on_click({
+                                    let reader = picture_reader.clone();
+                                    move |_, _, cx| { let _ = reader.update(cx, |this, cx| { this.open_picture = Some(shown.clone()); cx.notify(); }); }
+                                })
                                 .when(!alt.trim().is_empty(), |frame| frame.role(gpui::Role::Image).aria_label(alt.clone()))
                                 .w_full()
                                 .px_5()
@@ -6338,7 +6497,7 @@ mod android {
                                             .h_full()
                                             .object_fit(gpui::ObjectFit::Contain)),
                                 )
-                                .into_any_element(),
+                                .into_any_element() },
                             None if pending => div()
                                 .w_full()
                                 .px_5()
@@ -6377,7 +6536,7 @@ mod android {
                         Some(percent) => format!("{percent}% of file"),
                         None => self.install_status.clone(),
                     };
-                    return div().id("landscape-model-install").min_h(px(44.)).flex_shrink_0()
+                    return div().id("landscape-model-install").min_h(px(48.)).flex_shrink_0()
                         .flex().items_center().gap_2().px_3()
                         .role(gpui::Role::Group).aria_label(if bundled_sky { "Sky setup controls" } else { "Model download controls" })
                         .child(div().flex_1().min_w_0()
@@ -6395,7 +6554,7 @@ mod android {
                 let accessible_dismiss = dismiss.clone();
                 let message = crate::install_progress::display_message(&self.install_status, timing_restart_needed);
                 let summary = crate::install_progress::landscape_result_summary(message).to_owned();
-                div().id(format!("landscape-model-install-result-{revision}")).min_h(px(44.)).flex_shrink_0()
+                div().id(format!("landscape-model-install-result-{revision}")).min_h(px(48.)).flex_shrink_0()
                     .flex().items_center().justify_between().gap_2().px_3().text_xs()
                     .role(gpui::Role::Button).focusable()
                     .aria_label(format!("{}. Dismiss", message.trim_end_matches('.')))
@@ -6434,7 +6593,7 @@ mod android {
                 let revision = recovery.revision;
                 let reader = cx.weak_entity();
                 div().id(format!("skip-unpronounceable-{revision}"))
-                    .min_h(px(44.)).flex().items_center().text_color(rgb(palette.accent))
+                    .min_h(px(48.)).flex().items_center().text_color(rgb(palette.accent))
                     .role(gpui::Role::Button).aria_label("Skip sentence and continue")
                     .aria_disabled(reader_controls_blocked).when(!reader_controls_blocked, |button| button.focusable())
                     .child("Skip sentence and continue")
@@ -6483,7 +6642,10 @@ mod android {
                 + usize::from(!reader_status_text.is_empty())
                 + usize::from(self.book.is_some() && self.sleep_warning.is_some())
                 + usize::from(show_install_in_notices);
-            let reader = div().flex().flex_col().flex_1().min_h_0()
+            // Screen readers must not reach the page behind a panel that covers it.
+            let covered = self.compact_tools_open || self.search_open || self.leokani_consent.is_some() || self.open_picture.is_some();
+            let reader = div().id("reader-page").role(gpui::Role::Group).aria_hidden(covered)
+                .flex().flex_col().flex_1().min_h_0()
                 .when(short_landscape, |reader| reader.absolute().top_0().left_0().right(player_width).bottom(system_navigation_padding))
                 .when(!tight_ime, |root| root.child(
                     div()
@@ -6550,7 +6712,7 @@ mod android {
                                         }))
                                 ))
                                 .when(self.book.is_none() && !self.search_open, |row| row.child(
-                                    div().id("compact-tools").ml_2().px_3().py_2().rounded_md().bg(rgb(palette.bar)).text_sm()
+                                    div().id("compact-tools").ml_2().px_4().min_h(px(48.)).flex().items_center().rounded_md().bg(rgb(palette.bar)).text_sm()
                                         .role(gpui::Role::Button).focusable().aria_label(if self.compact_tools_open { "Close settings" } else { "Settings" })
                                         .when(!reader_controls_blocked, |button| button.track_focus(&self.settings_button_focus).focus_visible(keyboard_outline))
                                         .child(if self.compact_tools_open { "Close settings" } else { "Settings" })
@@ -6561,27 +6723,32 @@ mod android {
                 ))
                 .when(self.book.is_none() && self.loading && !self.status.is_empty(), |root| root.child(
                     div().px_5().py_2().text_sm().child(timeline_stat("library-opening", self.status.clone(), palette.muted))))
-                .when_some(self.library_import_error.as_ref().filter(|_| self.book.is_none() && !self.compact_tools_open),
+                .when_some(self.library_notice.as_ref().filter(|_| self.book.is_none() && !self.compact_tools_open),
                     |root, (epoch, kind, error)| {
                         let epoch = *epoch;
                         let (title, retry_label, dismiss_label) = match kind {
-                            LibraryImport::Epub => ("Could not open EPUB", "Retry opening EPUB", "Dismiss EPUB import error"),
-                            LibraryImport::WebBackup => ("Could not import web backup", "Retry importing web backup", "Dismiss web backup import error"),
+                            LibraryNotice::Epub => ("Could not add this book", "Choose another EPUB", "Dismiss import error"),
+                            LibraryNotice::Backup => ("Could not restore this backup", "Choose another backup", "Dismiss backup error"),
+                            LibraryNotice::Restored => ("Backup restored", "", "Dismiss"),
+                            LibraryNotice::Open => ("Could not open this book", "", "Dismiss"),
+                            LibraryNotice::Remove => ("Could not remove this book", "", "Dismiss"),
+                            LibraryNotice::Recovered => ("Your library was repaired", "", "Dismiss"),
                         };
+                        let can_retry = !retry_label.is_empty();
                         root.child(div().id("library-import-error").mx_5().p_3().rounded_md().bg(rgb(palette.sheet))
                             .child(timeline_stat("library-import-error-title", title, palette.text))
                             .child(div().text_sm().child(timeline_stat("library-import-error-reason", error.clone(), palette.muted)))
                             .child(div().flex().flex_wrap().gap_x_3().pt_1().children(
                                 [(true, "Try again", retry_label), (false, "Dismiss", dismiss_label)]
-                                    .into_iter().map(|(retry, label, accessible_label)| {
+                                    .into_iter().filter(|(retry, _, _)| can_retry || !retry).map(|(retry, label, accessible_label)| {
                                         let reader = cx.weak_entity();
-                                        div().id(format!("library-import-{retry}-{epoch}")).min_h(px(44.)).px_2().rounded_md()
+                                        div().id(format!("library-import-{retry}-{epoch}")).min_h(px(48.)).px_2().rounded_md()
                                             .flex().items_center().text_sm()
                                             .when(retry, |button| button.bg(rgb(palette.button)).text_color(rgb(palette.button_text)))
                                             .role(gpui::Role::Button).focusable().aria_label(accessible_label).child(label)
-                                            .on_click(cx.listener(move |this, _, _, cx| this.respond_to_library_import_error(epoch, retry, cx)))
+                                            .on_click(cx.listener(move |this, _, _, cx| this.respond_to_library_notice(epoch, retry, cx)))
                                             .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
-                                                let _ = reader.update(cx, |this, cx| this.respond_to_library_import_error(epoch, retry, cx));
+                                                let _ = reader.update(cx, |this, cx| this.respond_to_library_notice(epoch, retry, cx));
                                             })
                                     }))))
                     })
@@ -6644,7 +6811,7 @@ mod android {
                         .text_color(rgb(palette.text))
                         .child(format!("Could not save your place in {title}. Check device storage."))
                         .when(can_retry, |warning| warning.child(
-                            div().id("retry-progress-save").min_h(px(44.)).flex().items_center()
+                            div().id("retry-progress-save").min_h(px(48.)).flex().items_center()
                                 .text_color(rgb(palette.accent)).role(gpui::Role::Button).focusable()
                                 .aria_label("Retry saving reading position").child("Try saving again")
                                 .on_click(cx.listener(|this, _, _, cx| { this.persist_progress(cx); }))
@@ -6667,7 +6834,7 @@ mod android {
                     .when(show_voice_install, |status| status.child(self.missing_voice_actions(cx)))
                 )
                 .when_some(self.sleep_warning.filter(|_| self.book.is_some()), |notices, warning| notices.child(
-                    div().id("sleep-warning").flex_shrink_0().min_h(px(44.))
+                    div().id("sleep-warning").flex_shrink_0().min_h(px(48.))
                         .px_5().text_sm().text_color(rgb(palette.text))
                         .role(gpui::Role::Button).focusable().aria_label(format!("{warning}. Dismiss"))
                         .child(format!("{warning} · tap to dismiss"))
@@ -6702,7 +6869,7 @@ mod android {
                                 timing_restart_needed, timing_warning_shown);
                             let dismiss = self.install_notice_dismissal(cx);
                             let accessible_dismiss = dismiss.clone();
-                            notice.min_h(px(44.)).role(gpui::Role::Button).focusable()
+                            notice.min_h(px(48.)).role(gpui::Role::Button).focusable()
                                 .aria_label(format!("{}. Dismiss", message.trim_end_matches('.')))
                                 .child(format!("{message} · tap to dismiss"))
                                 .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| accessible_dismiss(cx))
@@ -6741,7 +6908,7 @@ mod android {
                     else { return root; };
                     // Phones in portrait show time and share left, position and
                     // preloaded speech. Queue counters are in the details panel.
-                    let portrait_readout = compact_player && !short_landscape && !inline_chapter_stats;
+                    let portrait_readout = compact_player && !inline_chapter_stats;
                     let chapter = self.chapter;
                     let current = self.sentence_index.min(total - 1);
                     let drag_preview = held_seek.map(|drag| drag.sentence);
@@ -6816,7 +6983,7 @@ mod android {
                     let display_current = track_span.display_index(current).unwrap_or(0);
                     let display_before = track_span.passed(before);
                     let display_preview = drag_preview.and_then(|source| track_span.display_index(source));
-                    let (prepared, word_timed, aligned) = self.queue_view.prepared_counts_in_range(chapter, speakable_start, total);
+                    let (_, word_timed, _) = self.queue_view.prepared_counts_in_range(chapter, speakable_start, total);
                     let (chapter_prepared, chapter_aligned) = self.alignment_history.counts_in_range(chapter, speakable_start, total);
                     let timeline_colors = self.reading_theme.timeline_colors();
                     #[cfg(all(feature = "reader-chapter-preload", any(not(feature = "benchmark"), feature = "benchmark-sentence-cache")))]
@@ -6840,7 +7007,6 @@ mod android {
                     #[cfg(all(feature = "reader-sentence-cache", any(not(feature = "benchmark"), feature = "benchmark-sentence-cache")))]
                     let retained_count = self.retained_sentences.range((chapter, speakable_start)..(chapter, total)).count();
                     #[cfg(all(feature = "reader-sentence-cache", any(not(feature = "benchmark"), feature = "benchmark-sentence-cache")))]
-                    let retained_aligned = self.retained_aligned.range((chapter, speakable_start)..(chapter, total)).count();
                     #[cfg(all(feature = "reader-sentence-cache", any(not(feature = "benchmark"), feature = "benchmark-sentence-cache")))]
                     let retained_untimed = self.retained_untimed.range((chapter, speakable_start)..(chapter, total)).count();
                     #[cfg(all(feature = "reader-sentence-cache", any(not(feature = "benchmark"), feature = "benchmark-sentence-cache")))]
@@ -7482,7 +7648,7 @@ mod android {
                                     this.seek_and_play(chapter, sentence, true, cx);
                                 }
                             })));
-                    let details = div().id(format!("timeline-details-{chapter_control_revision}")).min_h(px(44.)).flex().flex_col().justify_center()
+                    let details = div().id(format!("timeline-details-{chapter_control_revision}")).min_h(px(48.)).flex().flex_col().justify_center()
                             .when(compact_chapter_heading, |button| button.line_height(px(20.)))
                             .role(gpui::Role::Button).accessibility_id("focus-preserve:timeline-details").focusable()
                             .when(!settings_open, |button| button.track_focus(&self.timeline_details_focus).focus_visible(keyboard_outline))
@@ -7546,14 +7712,14 @@ mod android {
                             })
                             .when_some(compact_completion.filter(|_| short_landscape), |button, message|
                                 button.child(div().text_xs().text_color(rgb(palette.muted)).child(message)))
-                            .when(short_live_queue, |button| button
+                            .when(short_live_queue && !portrait_readout, |button| button
                                 .child(audio_readout()
                                     .when_some(tts_coverage, |row, covered| row.child(div().child(format!("TTS {covered}/{speakable_total}"))))
                                     .child(div().child(format!("{queued} queued")))
                                     .when_some(ready_now, |row, ready| row.child(div().child(format!("{ready} ready ahead"))))
                                     .when(waiting > 0, |row| row.child(div().child(format!("{waiting} to prepare"))))
                                     .when(ahead > 0, |row| row.child(div().child(format!("{ahead} sent ahead"))))))
-                            .when(short_landscape && !short_live_queue, |button| button.child(audio_readout()
+                            .when(short_landscape && !short_live_queue && !portrait_readout, |button| button.child(audio_readout()
                                 .when_some(audio_status.as_ref(), |row, label| row.child(div().child(label.clone())))
                                 .when_some(pinned_queue_visual.as_ref(), |row, (queue, sent)| row.child(div().child(queue.clone()))
                                     .when_some(sent.as_ref(), |row, sent| row.child(div().child(sent.clone()))))
@@ -7607,7 +7773,6 @@ mod android {
                     let details_reader = cx.entity().downgrade();
                     let with_details = |panel: gpui::Stateful<gpui::Div>| {
                         panel.when(self.timeline_details_open, |panel| {
-                            let timed = crate::timeline_runs::count_keys_in_range(&self.queue_view.timed_queued, chapter, ahead_start, total);
                             // Label and value share one left edge in both columns; the
                             // lower fade on the viewport shows that more follows.
                             let stats = div().id("timeline-overview").flex().flex_col().gap_y(px(10.))
@@ -7672,23 +7837,10 @@ mod android {
                                         panel.child(timeline_stat("timeline-stat-current-preparation", label, palette.muted)))
                                     .child(timeline_stat("timeline-stat-prepared-total", format!("Prepared so far: {chapter_prepared}/{speakable_total} ({}%)",
                                         crate::reading_progress::percent(chapter_prepared, speakable_total).unwrap_or(0)), palette.text))
-                                    .child(timeline_stat("timeline-stat-prepared-session", format!("Prepared this session: {prepared}/{speakable_total}"), palette.text))
                                     .when(saved_audio_count > 0, |panel| panel.child(timeline_stat("timeline-stat-saved-audio",
-                                        format!("Saved audio: {saved_audio_count}/{speakable_total}"), palette.text)))
-                                    .child(timeline_stat("timeline-stat-timed-session", format!("Word-timed this session: {word_timed}/{speakable_total}"), palette.text))
-                                    .child(timeline_stat("timeline-stat-aligned-session", format!("Aligned this session: {aligned}/{speakable_total}"), palette.text))
-                                    .when(duplicate_heading, |panel| panel.child(timeline_stat("timeline-stat-duplicate-heading", "Duplicate heading skipped", palette.muted)))
-                                    .when(self.playing, |panel| panel.child(timeline_stat("timeline-stat-whole-queued", format!("{queued} complete sentences queued"), palette.text))
-                                        .child(timeline_stat("timeline-stat-timed-queued", format!("{timed} word-timed · queued or entering queue"), palette.text))
-                                        .child(timeline_stat("timeline-stat-sent-to-player", format!("{ahead} sentences partly sent ahead"), palette.muted))
-                                        .child(timeline_stat("timeline-stat-queue-overlap", "Ready ahead includes retained audio and complete queued audio.", palette.muted)))
-                                    .when(!checking_retained && (self.playing || preload_active) && cfg!(all(feature = "reader-sentence-cache", any(not(feature = "benchmark"), feature = "benchmark-sentence-cache"))), |panel| {
-                                        #[cfg(all(feature = "reader-sentence-cache", any(not(feature = "benchmark"), feature = "benchmark-sentence-cache")))]
-                                        { panel.child(timeline_stat("timeline-stat-retained", format!("Retained audio: {retained_count}/{speakable_total}"), palette.text))
-                                            .child(timeline_stat("timeline-stat-retained-aligned", format!("Aligned in retained audio: {retained_aligned}/{speakable_total}"), palette.text)) }
-                                        #[cfg(not(all(feature = "reader-sentence-cache", any(not(feature = "benchmark"), feature = "benchmark-sentence-cache"))))]
-                                        { panel }
-                                    }))
+                                        format!("Kept for next time: {saved_audio_count}/{speakable_total}"), palette.text)))
+                                    .child(timeline_stat("timeline-stat-timed-session", format!("With word timing: {word_timed}/{speakable_total}"), palette.text))
+                                    .when(duplicate_heading, |panel| panel.child(timeline_stat("timeline-stat-duplicate-heading", "Duplicate heading skipped", palette.muted))))
                                 .child(div().flex().flex_col().px(px(12.)).pt(px(12.)).pb(px(20.)).gap_y(px(2.))
                                     .child(detail_heading("Timeline key").id("timeline-stat-key").role(gpui::Role::Label).aria_label("Timeline key"))
                                     .children([
@@ -7752,7 +7904,7 @@ mod android {
                                 let accessible_book = book.clone();
                                 let focus = self.sentence_index;
                                 let reader = cx.entity().downgrade();
-                                panel.child(div().id(format!("retry-failed-preparation-{chapter_control_revision}-{focus}")).min_h(px(44.))
+                                panel.child(div().id(format!("retry-failed-preparation-{chapter_control_revision}-{focus}")).min_h(px(48.))
                                     .flex().items_center().text_color(rgb(palette.accent))
                                     .role(gpui::Role::Button).aria_label("Retry failed chapter preparation")
                                     .aria_disabled(settings_open).when(!settings_open, |button| button.focusable())
@@ -7812,7 +7964,7 @@ mod android {
                                 let book = self.book.as_ref().unwrap().clone();
                                 let accessible_book = book.clone();
                                 let reader = cx.entity().downgrade();
-                                panel.child(div().id("retry-chapter-preparation").min_h(px(44.))
+                                panel.child(div().id("retry-chapter-preparation").min_h(px(48.))
                                     .flex().items_center().text_color(rgb(palette.accent))
                                     .role(gpui::Role::Button).focusable().aria_label("Retry chapter preparation")
                                     .child("Retry chapter preparation")
@@ -7894,7 +8046,7 @@ mod android {
                     let label = format!("Back to {}", book.place_name(*chapter, *sentence));
                     let reader = cx.weak_entity();
                     root.child(div().flex().flex_shrink_0().justify_center().px(player_gutter).pt_1()
-                        .child(div().id("return-from-jump").min_h(px(44.)).max_w_full().px_4().flex().items_center().gap_2().rounded_full()
+                        .child(div().id("return-from-jump").min_h(px(48.)).max_w_full().px_4().flex().items_center().gap_2().rounded_full()
                             .bg(rgb(palette.sheet)).text_sm().text_color(rgb(palette.accent))
                             .role(gpui::Role::Button).focusable().aria_label(label.clone())
                             .child(div().flex_shrink_0().child("‹")).child(div().min_w_0().truncate().child(label))
@@ -7918,7 +8070,7 @@ mod android {
                         .when(show_sentence_navigation, |row| row.child(
                             div()
                                 .id("previous-sentence")
-                                .min_w(px(44.)).min_h(px(44.)).flex().items_center()
+                                .min_w(px(48.)).min_h(px(48.)).flex().items_center()
                                 .when(compact_player && show_sentence_navigation, |button| button.flex_1().min_w_0().justify_center()
                                     .rounded_md().bg(rgb(palette.sheet)))
                                 .role(gpui::Role::Button).aria_disabled(reader_controls_blocked)
@@ -7944,7 +8096,7 @@ mod android {
                         .child(
                             div()
                                 .id("follow")
-                                .min_w(px(44.)).min_h(px(44.)).flex().items_center()
+                                .min_w(px(48.)).min_h(px(48.)).flex().items_center()
                                 .when(compact_player && show_sentence_navigation, |button| button.flex_1().min_w_0().justify_center()
                                     .rounded_md().bg(rgb(palette.sheet)))
                                 .when(compact_player && !show_sentence_navigation, |button| button.px_4().rounded_full()
@@ -7979,7 +8131,7 @@ mod android {
                         .when(show_sentence_navigation, |row| row.child(
                             div()
                                 .id("next-sentence")
-                                .min_w(px(44.)).min_h(px(44.)).flex().items_center()
+                                .min_w(px(48.)).min_h(px(48.)).flex().items_center()
                                 .when(compact_player && show_sentence_navigation, |button| button.flex_1().min_w_0().justify_center()
                                     .rounded_md().bg(rgb(palette.sheet)))
                                 .role(gpui::Role::Button).aria_disabled(reader_controls_blocked)
@@ -8038,7 +8190,8 @@ mod android {
                 (None, landscape_scroll)
             };
             let chapter_player = chapter_player.children(landscape_inline);
-            let player = div().flex().flex_col().flex_shrink_0()
+            let player = div().id("reader-player").role(gpui::Role::Group).aria_hidden(covered)
+                .flex().flex_col().flex_shrink_0()
                 .when_some(pinned_footer_height, |player, height| player.h(height))
                 .when(short_landscape, |player| player.absolute().right_0().top(status_bar_height).bottom_0()
                     .w(player_width).bg(rgb(palette.bar)))
@@ -8295,13 +8448,13 @@ mod android {
                                         .child(Input::new(&self.search_input)
                                             .bg(rgb(palette.bar)).text_color(rgb(palette.text))))
                                     .when(!self.search_input.read(cx).value().is_empty(), |row| row.child(
-                                        div().id("clear-search-query").min_w(px(44.)).min_h(px(44.))
+                                        div().id("clear-search-query").min_w(px(48.)).min_h(px(48.))
                                             .role(gpui::Role::Button).tab_index(0).focus_visible(keyboard_outline).aria_label("Clear search")
                                             .flex().items_center().justify_center().text_sm().text_color(rgb(palette.muted)).child("Clear")
                                             .on_click(cx.listener(|this, _, window, cx| this.clear_search_query(window, cx)))
                                     ))
                                     .child(
-                                        div().id("close-search").min_w(px(44.)).min_h(px(44.))
+                                        div().id("close-search").min_w(px(48.)).min_h(px(48.))
                                         .role(gpui::Role::Button).tab_index(0).focus_visible(keyboard_outline).aria_label("Close search")
                                         .flex().items_center().justify_center().text_sm().text_color(rgb(palette.muted))
                                         .child("Close").on_click(
@@ -8331,7 +8484,7 @@ mod android {
                                     let step = |id: String, label: &'static str, symbol: &'static str, focus: &'static str, target: Option<usize>| {
                                         div().id(id)
                                             .when(target.is_some(), |button| button.accessibility_id(focus))
-                                            .min_w(px(44.)).min_h(px(44.)).flex().items_center().justify_center().text_2xl()
+                                            .min_w(px(48.)).min_h(px(48.)).flex().items_center().justify_center().text_2xl()
                                             .role(gpui::Role::Button).aria_label(label)
                                             .when(target.is_some(), |button| button.focusable())
                                             .when(!pending && target.is_some(), |button| button.tab_index(0).focus_visible(keyboard_outline))
@@ -8432,7 +8585,7 @@ mod android {
                                                     div()
                                                         .id(format!("search-result-{result_epoch}-{index}"))
                                                         .when(index == 0, |row| row.when_some(focus_fallback, |row, id| row.accessibility_id(id)))
-                                                        .min_h(px(44.)).py_2().flex().flex_col().flex_shrink_0().gap_1()
+                                                        .min_h(px(48.)).py_2().flex().flex_col().flex_shrink_0().gap_1()
                                                         .when(starts_chapter && index > 0, |row| row.mt_1().pt_3().border_t_1().border_color(rgb(palette.border)))
                                                         .role(gpui::Role::Button).track_focus(&self.search_result_focus[index])
                                                         .focus_visible(keyboard_outline).aria_label(accessible_label)
@@ -8481,10 +8634,10 @@ mod android {
                         .children(SettingsSection::ALL.into_iter()
                             .filter(|tab| *tab != SettingsSection::Book || has_book_options)
                             .map(|tab| {
-                                let selected = section == tab;
+                                let selected = section == tab || (tab == SettingsSection::About && section == SettingsSection::Notices);
                                 let reader = cx.weak_entity();
                                 div().id(("settings-section", tab as usize)).relative().min_w_0().flex_1()
-                                    .min_h(px(44.)).flex().items_center().justify_center()
+                                    .min_h(px(48.)).flex().items_center().justify_center()
                                     .text_size(_window.rem_size() * 0.78)
                                     .text_color(rgb(if selected { palette.text } else { palette.muted }))
                                     .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
@@ -8508,7 +8661,7 @@ mod android {
                             .child(div().flex().flex_shrink_0().min_h(px(52.)).items_center().justify_between()
                                 .pl_5().pr_3()
                                 .child(div().text_size(px(23.)).font_weight(FontWeight::SEMIBOLD).child(if contents { "Contents" } else { "Settings" }))
-                                .child(div().id("close-settings").min_w(px(44.)).min_h(px(44.)).rounded_full()
+                                .child(div().id("close-settings").min_w(px(48.)).min_h(px(48.)).rounded_full()
                                     .flex().items_center().justify_center()
                                     .role(gpui::Role::Button).focusable().aria_label(if contents { "Close contents" } else { "Close settings" })
                                     .when(settings_keyboard, |button| button.track_focus(&self.settings_close_focus).focus_visible(settings_outline))
@@ -8532,32 +8685,37 @@ mod android {
                                     .child(div().id("reading-theme").px_5().py_2().text_sm()
                                         .role(gpui::Role::RadioGroup).aria_label("Reading theme")
                                         .child(div().flex().gap_2().children([
-                                            crate::reader_theme::Theme::Dark, crate::reader_theme::Theme::Sepia, crate::reader_theme::Theme::Light,
+                                            Some(crate::reader_theme::Theme::Dark), Some(crate::reader_theme::Theme::Sepia), Some(crate::reader_theme::Theme::Light), None,
                                         ].into_iter().map(|theme| {
-                                            let selected = self.reading_theme == theme;
+                                            let selected = theme.map_or(self.theme_follows_system, |theme| !self.theme_follows_system && self.reading_theme == theme);
+                                            let (name, label) = theme.map_or(("system", "System"), |theme| (theme.name(), theme.label()));
+                                            let choose = move |reader: &mut Self, cx: &mut Context<Self>| match theme {
+                                                Some(theme) => reader.set_reading_theme(theme, cx),
+                                                None => reader.follow_system_theme(cx),
+                                            };
                                             let reader = cx.weak_entity();
-                                            div().id(format!("theme-{}", theme.name())).min_h(px(44.)).flex_1().min_w_0()
+                                            div().id(format!("theme-{name}")).min_h(px(48.)).flex_1().min_w_0()
                                                 .rounded_md().flex().items_center().justify_center()
                                                 .bg(rgb(if selected { palette.highlight } else { palette.background }))
                                                 .text_color(rgb(palette.text)).role(gpui::Role::RadioButton).focusable()
-                                                .aria_label(format!("Theme: {}", theme.label()))
+                                                .aria_label(format!("Theme: {label}"))
                                                 .aria_toggled(if selected { gpui::accesskit::Toggled::True } else { gpui::accesskit::Toggled::False })
-                                                .when(settings_keyboard, settings_control).child(theme.label())
+                                                .when(settings_keyboard, settings_control).child(label)
                                                 .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
                                                     let _ = reader.update(cx, |reader, cx| {
                                                         if reader.compact_tools_open && reader.settings_section == SettingsSection::Reading {
-                                                            reader.set_reading_theme(theme, cx);
+                                                            choose(reader, cx);
                                                         }
                                                     });
                                                 })
-                                                .on_click(cx.listener(move |this, _, _, cx| this.set_reading_theme(theme, cx)))
+                                                .on_click(cx.listener(move |this, _, _, cx| choose(this, cx)))
                                         }))))
                                     .child(
                                         div().flex().flex_row().items_center().gap_2().px_5().py_2().text_sm()
                                             .child(div().id("text-size-label").flex_1().role(gpui::Role::Label)
                                                 .aria_label(format!("Text size: {}", self.reading_text_size))
                                                 .child(format!("Text size · {}", self.reading_text_size)))
-                                            .child(div().id("text-size-down").min_w(px(44.)).min_h(px(44.)).flex().items_center().justify_center()
+                                            .child(div().id("text-size-down").min_w(px(48.)).min_h(px(48.)).flex().items_center().justify_center()
                                                 .rounded_md().bg(rgb(palette.background)).child("A−")
                                                 .role(gpui::Role::Button).focusable().aria_label("Decrease text size")
                                                 .when(settings_keyboard, settings_control)
@@ -8568,7 +8726,7 @@ mod android {
                                                         if this.compact_tools_open && this.sleep_display_generation == generation { this.adjust_text_size(false, cx); }
                                                     }); }
                                                 }))
-                                            .child(div().id("text-size-up").min_w(px(44.)).min_h(px(44.)).flex().items_center().justify_center()
+                                            .child(div().id("text-size-up").min_w(px(48.)).min_h(px(48.)).flex().items_center().justify_center()
                                                 .rounded_md().bg(rgb(palette.background)).child("A+")
                                                 .role(gpui::Role::Button).focusable().aria_label("Increase text size")
                                                 .when(settings_keyboard, settings_control)
@@ -8610,7 +8768,7 @@ mod android {
                                                     .role(gpui::Role::RadioButton).focusable().aria_label(format!("Auto-scroll position: {}", position.label()))
                                                     .when(settings_keyboard, settings_control)
                                                     .aria_toggled(if self.follow_position == position { gpui::accesskit::Toggled::True } else { gpui::accesskit::Toggled::False })
-                                                    .flex_1().min_w_0().min_h(px(44.)).flex().items_center().justify_center().rounded_md()
+                                                    .flex_1().min_w_0().min_h(px(48.)).flex().items_center().justify_center().rounded_md()
                                                     .bg(rgb(palette.background)).text_color(rgb(palette.text))
                                                     .when(self.follow_position == position, |button| button.bg(rgb(palette.highlight)).text_color(rgb(palette.text)))
                                                     .child(position.label()).on_click(cx.listener(move |this, _, _, cx| this.set_follow_position(position, cx)))
@@ -8640,66 +8798,9 @@ mod android {
                                                 }
                                             }); }
                                         }))
-                                    .when_some(self.app_update.clone(), |panel, update| {
-                                        let status = if update.local_build() { "Local build. Releases do not replace it.".to_string() } else { update.status() };
-                                        let generation = self.sleep_display_generation;
-                                        panel.child(section_heading("App updates"))
-                                            .child(div().px_5().min_h(px(48.)).text_sm().flex().items_center().justify_between().gap_3()
-                                                .child(div().id("app-version").flex_1().min_w_0().role(gpui::Role::Label)
-                                                    .aria_label(format!("Narrator {}. {status}", update.version))
-                                                    .child(format!("Narrator {}", update.version))
-                                                    .child(div().text_xs().text_color(rgb(palette.muted)).child(status)))
-                                                .when_some(update.action().filter(|_| !update.local_build()), |row, action| {
-                                                    let reader = cx.weak_entity();
-                                                    row.child(div().id("app-update-action").flex_shrink_0().min_h(px(44.)).px_3().flex().items_center()
-                                                        .rounded_md().bg(rgb(palette.background)).role(gpui::Role::Button).focusable()
-                                                        .aria_label(action.clone()).child(action)
-                                                        .when(settings_keyboard, settings_control)
-                                                        .on_click(cx.listener(|this, _, _, cx| this.act_on_app_update(cx)))
-                                                        .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
-                                                            let _ = reader.update(cx, |this, cx| {
-                                                                if this.compact_tools_open && this.sleep_display_generation == generation { this.act_on_app_update(cx); }
-                                                            });
-                                                        }))
-                                                }))
-                                            .when(!update.local_build() && update.automatic && update.needs_permission, |panel| {
-                                                let reader = cx.weak_entity();
-                                                panel.child(div().px_5().min_h(px(48.)).text_sm().flex().items_center().justify_between().gap_3()
-                                                    .child(div().flex_1().min_w_0().text_xs().text_color(rgb(palette.muted))
-                                                        .child("Android needs your permission, once, for Narrator to install its own updates."))
-                                                    .child(div().id("allow-app-updates").flex_shrink_0().min_h(px(44.)).px_3().flex().items_center()
-                                                        .rounded_md().bg(rgb(palette.background)).role(gpui::Role::Button).focusable()
-                                                        .aria_label("Allow Narrator to install its updates").child("Allow")
-                                                        .when(settings_keyboard, settings_control)
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.app_update_changed(crate::reading_settings::allow_app_updates(), cx);
-                                                        }))
-                                                        .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
-                                                            let _ = reader.update(cx, |this, cx| {
-                                                                if this.compact_tools_open && this.sleep_display_generation == generation {
-                                                                    this.app_update_changed(crate::reading_settings::allow_app_updates(), cx);
-                                                                }
-                                                            });
-                                                        })))
-                                            })
-                                            .when(!update.local_build(), |panel| {
-                                                let reader = cx.weak_entity();
-                                                panel.child(div().id("automatic-app-updates").px_5().min_h(px(48.)).text_sm()
-                                                    .role(gpui::Role::Switch).focusable().aria_label("Update automatically")
-                                                    .when(settings_keyboard, settings_control)
-                                                    .aria_toggled(if update.automatic { gpui::accesskit::Toggled::True } else { gpui::accesskit::Toggled::False })
-                                                    .flex().flex_row().items_center().justify_between().gap_3()
-                                                    .child(div().flex_1().min_w_0().child("Update automatically"))
-                                                    .child(settings_switch(update.automatic, palette))
-                                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_automatic_app_updates(cx)))
-                                                    .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
-                                                        let _ = reader.update(cx, |this, cx| {
-                                                            if this.compact_tools_open && this.sleep_display_generation == generation { this.toggle_automatic_app_updates(cx); }
-                                                        });
-                                                    }))
-                                            })
-                                    })
                                 )
+                                .when(section == SettingsSection::About, |panel| panel.child(self.about_panel(palette, cx)))
+                                .when(section == SettingsSection::Notices, |panel| panel.child(self.notices_panel(palette, cx)))
                                 .when(section == SettingsSection::Playback, |panel| panel
                                     .child(div().id("playback-speed").px_5().pt_3().pb_2().text_sm()
                                         .child(group_label("Playback speed"))
@@ -8714,7 +8815,7 @@ mod android {
                                                     .role(gpui::Role::RadioButton).focusable().aria_label(format!("Playback speed: {label}"))
                                                     .when(settings_keyboard && !self.speed_changing, settings_control)
                                                     .aria_toggled(if self.playback_speed == speed { gpui::accesskit::Toggled::True } else { gpui::accesskit::Toggled::False })
-                                                    .flex_1().min_w(px(44.)).min_h(px(44.)).flex().items_center().justify_center().rounded_md()
+                                                    .flex_1().min_w(px(48.)).min_h(px(48.)).flex().items_center().justify_center().rounded_md()
                                                     .bg(rgb(palette.background)).text_color(rgb(palette.text))
                                                     .when(self.playback_speed == speed, |button| button.bg(rgb(palette.highlight)).text_color(rgb(palette.text)))
                                                     .child(label).on_click(cx.listener(move |this, _, _, cx| this.set_playback_speed(speed, cx)))
@@ -8729,7 +8830,7 @@ mod android {
                                             .child(div().font_weight(FontWeight::SEMIBOLD).child("Volume"))
                                             .child(div().text_color(rgb(palette.muted)).child(format!("{}%",
                                                 self.volume_drag.or(self.volume_requests.desired()).unwrap_or(self.playback_volume)))))
-                                        .child(div().id("volume-mute").min_w(px(48.)).min_h(px(44.)).px_3().flex().items_center().justify_center().rounded_md().bg(rgb(palette.background))
+                                        .child(div().id("volume-mute").min_w(px(48.)).min_h(px(48.)).px_3().flex().items_center().justify_center().rounded_md().bg(rgb(palette.background))
                                             .role(gpui::Role::Button).focusable().aria_label(if self.volume_requests.desired().unwrap_or(self.playback_volume) == 0 { "Unmute" } else { "Mute" })
                                             .when(settings_keyboard, settings_control)
                                             .child(if self.volume_requests.desired().unwrap_or(self.playback_volume) == 0 { "Unmute" } else { "Mute" })
@@ -8744,7 +8845,7 @@ mod android {
                                                     }
                                                 }); }
                                             }))
-                                        .child(div().id("volume-down").min_w(px(44.)).min_h(px(44.)).px_3().flex().items_center().justify_center().rounded_md().bg(rgb(palette.background)).child("−")
+                                        .child(div().id("volume-down").min_w(px(48.)).min_h(px(48.)).px_3().flex().items_center().justify_center().rounded_md().bg(rgb(palette.background)).child("−")
                                             .role(gpui::Role::Button).focusable().aria_label("Decrease volume")
                                             .when(settings_keyboard, settings_control)
                                             .on_click(cx.listener(|this, _, _, cx| this.adjust_playback_volume(false, cx)))
@@ -8754,7 +8855,7 @@ mod android {
                                                     if this.compact_tools_open && this.sleep_display_generation == generation { this.adjust_playback_volume(false, cx); }
                                                 }); }
                                             }))
-                                        .child(div().id("volume-up").min_w(px(44.)).min_h(px(44.)).px_3().flex().items_center().justify_center().rounded_md().bg(rgb(palette.background)).child("+")
+                                        .child(div().id("volume-up").min_w(px(48.)).min_h(px(48.)).px_3().flex().items_center().justify_center().rounded_md().bg(rgb(palette.background)).child("+")
                                             .role(gpui::Role::Button).focusable().aria_label("Increase volume")
                                             .when(settings_keyboard, settings_control)
                                             .on_click(cx.listener(|this, _, _, cx| this.adjust_playback_volume(true, cx)))
@@ -8923,7 +9024,7 @@ mod android {
                                         let generation = self.sleep_display_generation;
                                         let button = |preset, label: &'static str, accessible: String| {
                                             let reader = cx.weak_entity();
-                                            div().id(format!("sleep-{preset:?}")).min_h(px(44.))
+                                            div().id(format!("sleep-{preset:?}")).min_h(px(48.))
                                                 .role(gpui::Role::Button).focusable().aria_label(accessible)
                                                 .when(settings_keyboard, settings_control)
                                                 .when(settings_keyboard && matches!(preset, audio::SleepPreset::Minutes5 | audio::SleepPreset::Off),
@@ -8986,7 +9087,7 @@ mod android {
                                                     let revision = self.install_revision;
                                                     let generation = self.sleep_display_generation;
                                                     div().id(format!("settings-cancel-download-{generation}-{revision}"))
-                                                        .min_h(px(44.)).flex().items_center().text_color(rgb(palette.accent))
+                                                        .min_h(px(48.)).flex().items_center().text_color(rgb(palette.accent))
                                                         .role(gpui::Role::Button).focusable().aria_label(cancel_install_label).child(cancel_install_label)
                                                         .when(settings_keyboard, |button| button.tab_index(0).focus_visible(settings_outline))
                                                         .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
@@ -9013,21 +9114,39 @@ mod android {
                                             } else {
                                                 label.split_once(" · ").map_or((label, None), |(name, detail)| (name, Some(detail)))
                                             };
+                                            // A voice that is not on the phone yet installs first.
+                                            // Only Sky comes inside the app.
+                                            let download = match voice {
+                                                audio::Voice::Phonon => self.missing_downloads[0],
+                                                audio::Voice::Leokani => self.missing_downloads[1],
+                                                #[cfg(feature = "experimental-sky")]
+                                                audio::Voice::Sky => self.missing_downloads[2],
+                                                _ => false,
+                                            } && self.voice != voice;
+                                            let subtitle = if download && matches!(voice, audio::Voice::Phonon | audio::Voice::Leokani) { Some("Download") }
+                                                else if download { Some("Set up") } else { subtitle };
+                                            let choose = move |this: &mut Self, cx: &mut Context<Self>| {
+                                                if download {
+                                                    if !this.installing { this.voice_after_install = Some(voice); }
+                                                    this.install_voice(voice == audio::Voice::Leokani, !matches!(voice, audio::Voice::Phonon | audio::Voice::Leokani), false, cx);
+                                                } else { this.voice_after_install = None; this.set_voice(voice, cx); }
+                                            };
                                             div().id(format!("voice-{label}"))
-                                            .role(gpui::Role::RadioButton).focusable().aria_label(format!("Voice: {label}"))
+                                            .role(gpui::Role::RadioButton).focusable()
+                                            .aria_label(if download { format!("Download voice: {label}") } else { format!("Voice: {label}") })
                                             .when(settings_keyboard && !self.installing, settings_control)
                                             .aria_toggled(if self.voice == voice { gpui::accesskit::Toggled::True } else { gpui::accesskit::Toggled::False })
                                             .aria_disabled(self.installing)
-                                            .flex_1().min_w_0().min_h(px(44.)).px_2().py_1().flex().flex_col()
+                                            .flex_1().min_w_0().min_h(px(48.)).px_2().py_1().flex().flex_col()
                                             .items_center().justify_center().text_center().rounded_md()
                                             .bg(rgb(palette.background)).text_color(rgb(palette.text))
                                             .when(self.voice == voice, |button| button.bg(rgb(palette.highlight)).text_color(rgb(palette.text)))
                                             .child(name)
                                             .when_some(subtitle, |button, detail| button.child(div().text_xs().child(detail)))
-                                            .on_click(cx.listener(move |this, _, _, cx| this.set_voice(voice, cx)))
+                                            .on_click(cx.listener(move |this, _, _, cx| choose(this, cx)))
                                             .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
                                                 let _ = reader.update(cx, |this, cx| {
-                                                    if this.compact_tools_open && this.sleep_display_generation == generation { this.set_voice(voice, cx); }
+                                                    if this.compact_tools_open && this.sleep_display_generation == generation { choose(this, cx); }
                                                 });
                                             })
                                         };
@@ -9084,12 +9203,10 @@ mod android {
                                                         .map(|row| div().flex().gap_2().children(row.iter().copied().map(&voice_button))))))
                                     })
                                     .child(div().id("generation-speed").px_5().py_2().text_sm()
-                                        .child(group_label("Speech generation speed").pb_1())
+                                        .child(group_label("Voice pace").pb_1())
                                         .child(div().pb_2().text_color(rgb(palette.muted)).child(match self.voice {
-                                            audio::Voice::Paradee | audio::Voice::ParadeeSpeaker(_) => "Paradee prepares new speech at this speed.",
-                                            audio::Voice::Kale(_) => "Kale prepares new speech at this speed.",
-                                            audio::Voice::Phonon => "Phonon generates speech at a fixed speed.",
-                                            _ => "Applies to newly prepared speech.",
+                                            audio::Voice::Phonon => "Phonon always speaks at its own pace.",
+                                            _ => "How briskly the voice reads. Speech that is ready keeps its pace.",
                                         }))
                                         .child(div().flex().flex_col().gap_2().children(
                                             [(90, "0.9×"), (100, "1×"), (105, "1.05×"), (110, "1.1×"), (125, "1.25×"), (150, "1.5×")]
@@ -9098,10 +9215,10 @@ mod android {
                                                     let reader = cx.weak_entity();
                                                     let generation = self.sleep_display_generation;
                                                     div().id(format!("generation-speed-{speed}"))
-                                                    .role(gpui::Role::RadioButton).focusable().aria_label(format!("Speech generation speed: {label}"))
+                                                    .role(gpui::Role::RadioButton).focusable().aria_label(format!("Voice pace: {label}"))
                                                     .when(settings_keyboard, settings_control)
                                                     .aria_toggled(if self.generation_speed == speed { gpui::accesskit::Toggled::True } else { gpui::accesskit::Toggled::False })
-                                                    .flex_1().min_w(px(44.)).min_h(px(44.)).flex().items_center().justify_center().rounded_md()
+                                                    .flex_1().min_w(px(48.)).min_h(px(48.)).flex().items_center().justify_center().rounded_md()
                                                     .bg(rgb(palette.background)).text_color(rgb(palette.text))
                                                     .when(self.generation_speed == speed, |button| button.bg(rgb(palette.highlight)).text_color(rgb(palette.text)))
                                                     .child(label).on_click(cx.listener(move |this, _, _, cx| this.set_generation_speed(speed, cx)))
@@ -9114,22 +9231,23 @@ mod android {
                                     .child(div().px_5().pt_2().pb_1().text_sm()
                                         .child(timeline_stat("word-timing-installed", match self.word_timing_installed {
                                             _ if self.voice.model_word_timing() || self.voice == audio::Voice::Auto => "This voice has built-in word timing",
-                                            Some(true) => "Word-timing model installed",
-                                            Some(false) => "Word-timing model missing",
-                                            None => "Checking word-timing model…",
+                                            Some(true) => "Word highlighting is ready for this voice",
+                                            Some(false) => "This voice needs a download to highlight words",
+                                            None => "Checking word highlighting…",
                                         }, palette.muted))
                                         // Playback still offers the model if Auto has to fall back to a voice that needs it.
                                         .when(!self.voice.model_word_timing() && self.voice != audio::Voice::Auto, |timing| timing.child(
                                             div().flex().pt_1().child(settings_model_button(3, (
-                                            if self.word_timing_installed == Some(true) { "Reinstall word timing" } else { "Download word timing" },
+                                            if self.word_timing_installed == Some(true) { "Repair word highlighting" } else { "Download word highlighting" },
                                             false, false, true))))))
                                     .child({
-                                        let options = [("Download Phonon", false, false, false), ("Install Leokani", true, false, false),
-                                            ("Install Sky", false, true, false)];
+                                        let options = [("Repair Phonon", false, false, false), ("Repair Leokani", true, false, false),
+                                            ("Repair Sky", false, true, false)];
                                         div().id("model-downloads").px_5().py_2().text_sm()
-                                            .child(group_label("Voice downloads"))
+                                            .when(self.missing_downloads.iter().all(|missing| *missing), |group| group.hidden())
+                                            .child(group_label("Downloaded voices"))
                                             .child(div().flex().flex_wrap().gap_2().children(options.into_iter().enumerate()
-                                                .filter(|(index, _)| *index < 2 || cfg!(feature = "experimental-sky"))
+                                                .filter(|(index, _)| !self.missing_downloads[*index] && (*index < 2 || cfg!(feature = "experimental-sky")))
                                                 .map(|(index, option)| settings_model_button(index, option))))
                                     })
                                 )
@@ -9192,7 +9310,7 @@ mod android {
                                         let current = page.index;
                                         section
                                                     .child(div().flex().justify_between().px_3().pt_2()
-                                                        .child(div().id("settings-chapters-previous").min_h(px(44.)).px_3().flex().items_center().rounded_md()
+                                                        .child(div().id("settings-chapters-previous").min_h(px(48.)).px_3().flex().items_center().rounded_md()
                                                             .role(gpui::Role::Button).aria_label("Previous chapter page").aria_disabled(previous.is_none())
                                                             .when(previous.is_some(), |button| button.focusable())
                                                             .when(settings_keyboard && previous.is_some(), settings_control)
@@ -9205,7 +9323,7 @@ mod android {
                                                                 if let Some(target) = previous { let _ = previous_reader.update(cx, |this, cx|
                                                                     this.change_settings_chapter_page(&previous_a11y_book, current, target, cx)); }
                                                             }))
-                                                        .child(div().id("settings-chapters-next").min_h(px(44.)).px_3().flex().items_center().rounded_md()
+                                                        .child(div().id("settings-chapters-next").min_h(px(48.)).px_3().flex().items_center().rounded_md()
                                                             .role(gpui::Role::Button).aria_label("Next chapter page").aria_disabled(next.is_none())
                                                             .when(next.is_some(), |button| button.focusable())
                                                             .when(settings_keyboard && next.is_some(), settings_control)
@@ -9228,7 +9346,7 @@ mod android {
                                         let label = format!("Apply imported appearance: {theme}, {size}");
                                         let reader = cx.weak_entity();
                                         let generation = self.sleep_display_generation;
-                                        panel.child(div().id("apply-web-appearance").px_5().min_h(px(44.)).flex().items_center().text_sm()
+                                        panel.child(div().id("apply-web-appearance").px_5().min_h(px(48.)).flex().items_center().text_sm()
                                             .role(gpui::Role::Button).focusable().aria_label(label.clone()).child(label)
                                             .when(settings_keyboard, settings_control)
                                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -9249,7 +9367,7 @@ mod android {
                                         let label = format!("Apply imported follow: {enabled}, {position}");
                                         let reader = cx.weak_entity();
                                         let generation = self.sleep_display_generation;
-                                        panel.child(div().id("apply-web-follow").px_5().min_h(px(44.)).flex().items_center().text_sm()
+                                        panel.child(div().id("apply-web-follow").px_5().min_h(px(48.)).flex().items_center().text_sm()
                                             .role(gpui::Role::Button).focusable().aria_label(label.clone()).child(label)
                                             .when(settings_keyboard, settings_control)
                                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -9269,7 +9387,7 @@ mod android {
                                             let reader = cx.weak_entity();
                                             let generation = self.sleep_display_generation;
                                             let label = "Apply imported voice: Sky v3 (download if needed)";
-                                            panel.child(div().id("apply-web-voice").px_5().min_h(px(44.)).flex().items_center().text_sm()
+                                            panel.child(div().id("apply-web-voice").px_5().min_h(px(48.)).flex().items_center().text_sm()
                                                 .role(gpui::Role::Button).focusable().aria_label(label).child(label)
                                                 .when(settings_keyboard, settings_control)
                                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -9301,7 +9419,7 @@ mod android {
                                             let reader = cx.weak_entity();
                                             let generation = self.sleep_display_generation;
                                             panel = panel.child(div().id(("apply-web-playback", choice as usize))
-                                                .px_5().min_h(px(44.)).flex().items_center().text_sm()
+                                                .px_5().min_h(px(48.)).flex().items_center().text_sm()
                                                 .role(gpui::Role::Button).focusable().aria_label(label.clone()).child(label)
                                                 .when(settings_keyboard, settings_control)
                                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -9331,14 +9449,14 @@ mod android {
                             .child(div().pt_3().text_sm().text_color(rgb(palette.text))
                                 .child("Leokani is licensed under CC BY-NC 4.0 for noncommercial use only. Accept this license to install it."))
                             .child(div().pt_4().flex().flex_row().gap_4()
-                                .child(div().id("leokani-consent-cancel").min_h(px(44.)).px_2().flex().items_center()
+                                .child(div().id("leokani-consent-cancel").min_h(px(48.)).px_2().flex().items_center()
                                     .role(gpui::Role::Button).tab_index(0).focus_visible(settings_outline)
                                     .aria_label("Cancel Leokani installation").child("Cancel")
                                     .on_click(cx.listener(move |this, _, _, cx| this.respond_to_leokani_consent(revision, false, cx)))
                                     .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
                                         let _ = cancel_reader.update(cx, |this, cx| this.respond_to_leokani_consent(revision, false, cx));
                                     }))
-                                .child(div().id("leokani-consent-accept").min_h(px(44.)).px_3().rounded_md().flex().items_center()
+                                .child(div().id("leokani-consent-accept").min_h(px(48.)).px_3().rounded_md().flex().items_center()
                                     .bg(rgb(palette.accent)).text_color(rgb(palette.button_text))
                                     .role(gpui::Role::Button).tab_index(0).focus_visible(settings_outline)
                                     .aria_label("Accept license and install Leokani").child("Accept & install")
@@ -9347,6 +9465,8 @@ mod android {
                                         let _ = accept_reader.update(cx, |this, cx| this.respond_to_leokani_consent(revision, true, cx));
                                     }))))
                 })
+                .children(self.picture_viewer(cx))
+                .into_any_element()
         }
     }
     #[no_mangle]
@@ -9357,6 +9477,7 @@ mod android {
                 .with_tag("Narrator"),
         );
         gpui_mobile::android::jni::install_panic_hook();
+        crate::diagnostics::record_panics();
         let _platform = gpui_mobile::android::jni::init_platform(&app);
         let Some(shared) = gpui_mobile::android::jni::shared_platform() else {
             log::error!("GPUI platform unavailable");

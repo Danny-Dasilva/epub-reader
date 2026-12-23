@@ -1,0 +1,9 @@
+<!-- The launcher icon's shape, cropped to fill a small icon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:scaleX="1.9" android:scaleY="1.9" android:translateX="-52" android:translateY="-48.6">
+        <path android:pathData="M34.5,32h24a4.5,4.5 0 0 1 4.5,4.5v35a4.5,4.5 0 0 1 -4.5,4.5h-24a4.5,4.5 0 0 1 -4.5,-4.5v-35a4.5,4.5 0 0 1 4.5,-4.5zM37.7,40.5h17.6a1.7,1.7 0 0 1 1.7,1.7v0a1.7,1.7 0 0 1 -1.7,1.7h-17.6a1.7,1.7 0 0 1 -1.7,-1.7v-0a1.7,1.7 0 0 1 1.7,-1.7zM37.7,59h17.6a1.7,1.7 0 0 1 1.7,1.7v0a1.7,1.7 0 0 1 -1.7,1.7h-17.6a1.7,1.7 0 0 1 -1.7,-1.7v-0a1.7,1.7 0 0 1 1.7,-1.7zM37.7,66.5h8.6a1.7,1.7 0 0 1 1.7,1.7v0a1.7,1.7 0 0 1 -1.7,1.7h-8.6a1.7,1.7 0 0 1 -1.7,-1.7v-0a1.7,1.7 0 0 1 1.7,-1.7zM37,47.6h12.599999999999998a2.4,2.4 0 0 1 2.4,2.4v2.8a2.4,2.4 0 0 1 -2.4,2.4h-12.599999999999998a2.4,2.4 0 0 1 -2.4,-2.4v-2.8a2.4,2.4 0 0 1 2.4,-2.4z" android:fillColor="#FFFFFF" android:fillType="evenOdd"/>
+        <path android:pathData="M68,46.5Q73.4,54 68,61.5" android:strokeColor="#FFFFFF" android:strokeWidth="4.4" android:strokeLineCap="round" android:fillColor="#00000000"/>
+        <path android:pathData="M74.6,39.5Q84.2,54 74.6,68.5" android:strokeColor="#FFFFFF" android:strokeWidth="4.4" android:strokeLineCap="round" android:fillColor="#00000000"/>
+    </group>
+</vector>

@@ -50,7 +50,7 @@ Checkpoints are not committed.
 The web app stores parsed content in IndexedDB, not the original EPUB archive.
 `tools/export-web-library.js` exports that local content and progress without
 deleting it. Run the script in the browser console while the existing app is
-open at its original URL, then choose **Import web backup** in the Android
+open at its original URL, then choose **Restore a backup** in the Android
 library. The backup contains book text and reading history; store it privately.
 Exported preferences are preserved. In the Android reader, the explicit
 **Apply imported appearance** control can apply a recognized theme and text

@@ -59,6 +59,39 @@ pub struct RestoreReport {
     pub settings: Option<String>,
 }
 
+impl BackupReport {
+    /// One or two sentences to show to the reader.
+    pub fn message(&self) -> String {
+        let saved = if self.books == 1 { "Backed up 1 book.".into() } else { format!("Backed up {} books.", self.books) };
+        if self.skipped.is_empty() { saved } else { format!("{saved} Damaged and left out: {}.", titles(&self.skipped)) }
+    }
+}
+
+impl RestoreReport {
+    /// A few short sentences to show to the reader.
+    pub fn message(&self) -> String {
+        let mut parts = vec![match self.added { 1 => "Added 1 book.".into(), added => format!("Added {added} books.") }];
+        match self.already_present {
+            0 => {}
+            1 => parts.push("1 was already here.".into()),
+            present => parts.push(format!("{present} were already here.")),
+        }
+        match self.positions_updated {
+            0 => {}
+            1 => parts.push("1 book moved to a newer reading position.".into()),
+            count => parts.push(format!("{count} books moved to a newer reading position.")),
+        }
+        if !self.damaged.is_empty() { parts.push(format!("Damaged and left out: {}.", titles(&self.damaged))); }
+        parts.join(" ")
+    }
+}
+
+/// A few titles by name and the rest as a number.
+fn titles(all: &[String]) -> String {
+    let named = all.iter().take(3).map(String::as_str).collect::<Vec<_>>().join(", ");
+    if all.len() > 3 { format!("{named} and {} more", all.len() - 3) } else { named }
+}
+
 /// Whether a file is a Narrator backup. Reads only the ZIP's own file list.
 pub fn is_backup(mut file: impl Read + Seek) -> bool {
     let mut start = [0; 4];
@@ -278,5 +311,19 @@ fn stage<R: Read + Seek>(zip: &mut ZipArchive<R>, entry: &BookEntry, path: &Path
         BookFormat::Epub => reader_epub::read_title_and_author(open()?).map(|_| ()).map_err(Damaged),
         BookFormat::ParsedJson => serde_json::from_reader::<_, reader_epub::Book>(open()?).map_err(|e| Damaged(e.to_string()))?
             .is_consistent().then_some(()).ok_or_else(|| Damaged("inconsistent book".into())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BackupReport, RestoreReport};
+
+    #[test]
+    fn reports_read_as_sentences() {
+        assert_eq!(BackupReport { books: 1, skipped: vec![] }.message(), "Backed up 1 book.");
+        let skipped = ["A", "B", "C", "D", "E"].map(String::from).to_vec();
+        assert_eq!(BackupReport { books: 2, skipped }.message(), "Backed up 2 books. Damaged and left out: A, B, C and 2 more.");
+        assert_eq!(RestoreReport { added: 3, already_present: 1, positions_updated: 1, ..Default::default() }.message(),
+            "Added 3 books. 1 was already here. 1 book moved to a newer reading position.");
     }
 }

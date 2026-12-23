@@ -36,25 +36,31 @@ between those downloads can leave the already installed Phonon files in place;
 the two model-directory replacements are individually staged, not one atomic
 transaction.
 
-Use **Import web backup** in the library to open a JSON backup created by the
-[original web library export helper](../../tools/export-web-library.js).
-The library restores reading positions. Use the **Apply imported** controls in
-Settings to bring over supported preferences. If the file fails to import,
-**Try again** reopens the backup picker and **Dismiss** returns to the library.
+Settings, **About** shows the version, which is also at the end of the library,
+and has the updates, backup, diagnostics and licenses. **Back up** saves the
+books, reading positions and settings in one ZIP file. **Restore a backup**, also
+in the library, adds what the file has and removes nothing; it changes the
+settings only when the library is empty. It also opens a JSON backup from the
+[original web library export helper](../../tools/export-web-library.js); use the
+**Apply imported** controls in Settings to bring over its supported preferences.
+**Share diagnostics** offers recent errors and device details to another app,
+without book titles or text. If the library's index is damaged, the app restores
+its last good copy or rebuilds it from the stored books, which loses positions.
 
 The reader's secondary controls offer text sizes from 14 to 30 in two-point
 steps. The Android preference persists across restarts; changing it remeasures
 the reading list while preserving the approximate proportional position within
 the first visible row. Small screens expose the controls through
 **Settings**. Physical-device layout and accessibility remain unverified.
-The same controls select Dark, Sepia or Light and persist the selection. The
+The same controls select Dark, Sepia, Light or the system's theme and persist the selection. The
 light palettes keep the active-word background opaque during its transition
 to maintain text contrast; the previous word can still fade out. Android
 system-bar icon appearance follows the selected theme.
 
 Short or narrow windows use a compact reader layout. The primary playback and
 chapter controls stay visible, while **Settings** opens a scrollable panel
-with the voice, sleep timer and model actions. In landscape, chapter **Details**
+with the voice, sleep timer and model actions. Landscape phones, below 480 dp of
+height, show the text and the player side by side. There, chapter **Details**
 scrolls separately from the timeline and queue. In the shortest landscape
 windows, Details uses the reading pane until it closes. The landscape seek
 preview also uses that pane so the current position and live queue stay visible
@@ -597,8 +603,16 @@ app, and only while nothing is playing. Android 12 and later replace the app
 without asking once Narrator may install apps, which Android asks for on the
 first update or from **Allow** in the settings. Until then, and on older
 versions, the library shows **A new version is ready**.
-Settings, Reading, **App updates** has the version, **Check now** and
-**Update automatically**. A `-dev` build never updates itself.
+Settings, **About** has the version, **Check now** and **Update automatically**.
+A `-dev` build never updates itself.
+
+Each run keeps the library with its symbols as the artifact `symbols-<version>`,
+to read native crash reports. After changing Rust dependencies, run
+`scripts/list-crate-licenses.py` to update the list under **Open source licenses**.
+
+The process ends with its activity, because a native activity can start only once
+in a process. Removing the app from the recent apps therefore stops playback and
+keeps the place.
 
 ## Packaging
 

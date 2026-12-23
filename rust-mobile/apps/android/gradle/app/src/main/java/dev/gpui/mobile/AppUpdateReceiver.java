@@ -42,7 +42,7 @@ public final class AppUpdateReceiver extends BroadcastReceiver {
         manager.createNotificationChannel(new NotificationChannel("updates", "App updates", NotificationManager.IMPORTANCE_DEFAULT));
         Intent open = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
         manager.notify(AppUpdate.INSTALL_JOB, new Notification.Builder(context, "updates")
-                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setSmallIcon(app.narrator.reader.R.drawable.ic_notification)
                 .setContentTitle("Narrator " + version + " is installed").setContentText("Tap to keep reading")
                 .setContentIntent(PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE))
                 .setAutoCancel(true).build());

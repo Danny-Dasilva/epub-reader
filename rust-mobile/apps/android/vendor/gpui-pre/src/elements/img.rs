@@ -584,6 +584,16 @@ impl ImageSource {
         }
     }
 
+    /// Remove this image from the asset system and from the sprite atlas.
+    pub(crate) fn release(&self, window: &mut Window, cx: &mut App) {
+        if let ImageSource::Image(data) = self {
+            if let Some(Ok(image)) = cx.loaded_asset::<AssetLogger<ImageDecoder>>(data) {
+                cx.drop_image(image, Some(window));
+            }
+        }
+        self.remove_asset(cx);
+    }
+
     /// Check whether this image source is present in the asset system (loading
     /// or loaded), without fetching it.
     #[cfg(any(test, feature = "test-support"))]

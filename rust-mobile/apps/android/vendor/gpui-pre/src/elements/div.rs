@@ -1328,6 +1328,13 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self
     }
 
+    /// Hide this element and everything in it from assistive technology, for
+    /// example a page behind a dialog. Only elements with a role have a node.
+    fn aria_hidden(mut self, hidden: bool) -> Self {
+        self.interactivity().aria.hidden = hidden;
+        self
+    }
+
     /// Set the accessible description for this element. Unlike the label (which
     /// names the element), the description provides supplementary information
     /// that assistive technology announces after the name, role, and value -
@@ -2119,6 +2126,7 @@ pub(crate) struct AriaProperties {
     pub(crate) keyshortcuts: Option<SharedString>,
     pub(crate) selected: Option<bool>,
     pub(crate) disabled: bool,
+    pub(crate) hidden: bool,
     pub(crate) expanded: Option<bool>,
     pub(crate) toggled: Option<accesskit::Toggled>,
     pub(crate) numeric_value: Option<f64>,
@@ -3567,6 +3575,9 @@ impl Interactivity {
         }
         if self.aria.disabled {
             node.set_disabled();
+        }
+        if self.aria.hidden {
+            node.set_hidden();
         }
         if let Some(expanded) = self.aria.expanded {
             node.set_expanded(expanded);

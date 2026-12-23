@@ -2920,6 +2920,17 @@ impl Reader {
 
     /// The spoken word's start in the current sentence. A gap between words
     /// keeps the last one.
+    fn follow_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let following = self.playing && self.follow_narration && !self.follow_suspension.is_active()
+            && self.sentence_position_request.is_none();
+        let row = sentence_list_row(&self.blocks, self.sentence);
+        match self.follow_scroll.frame(&self.list_state, following, row, !cx.reduce_motion(), window.scale_factor()) {
+            follow_scroll::Frame::Draw => cx.notify(),
+            follow_scroll::Frame::Wait => cx.on_next_frame(window, |this, window, cx| this.follow_frame(window, cx)),
+            follow_scroll::Frame::Rest => {}
+        }
+    }
+
     fn follow_word_start(&mut self) -> Option<usize> {
         let place = (self.chapter, self.sentence);
         if let Some((_, word, _)) = self.active_word.as_ref().filter(|(sentence, ..)| *sentence == self.sentence) {
@@ -3369,12 +3380,7 @@ impl Render for Reader {
         let follow_position = self.follow_position;
         let follow_distance = self.follow_scroll.distance();
         if self.follow_scroll.schedule(follow_enabled) {
-            cx.on_next_frame(window, |this, _, cx| {
-                let following = this.playing && this.follow_narration && !this.follow_suspension.is_active()
-                    && this.sentence_position_request.is_none();
-                let row = sentence_list_row(&this.blocks, this.sentence);
-                if this.follow_scroll.frame(&this.list_state, following, row, !cx.reduce_motion()) { cx.notify(); }
-            });
+            cx.on_next_frame(window, |this, window, cx| this.follow_frame(window, cx));
         }
         let reading =
             list(self.list_state.clone(), move |index, _, _| {
@@ -3556,9 +3562,10 @@ impl Render for Reader {
                                 let book = rendered_book.clone();
                                 let list = follow_list.clone();
                                 let distance = follow_distance.clone();
+                                let text_end = text.len();
                                 return row.child(canvas(
                                     |_, _, _| (),
-                                    move |_, (), window, _| {
+                                    move |bounds, (), window, app| {
                                         let Some(position) = text_layout.position_for_index(target) else { return; };
                                         let viewport = list.viewport_bounds();
                                         let offset = list.logical_scroll_top();
@@ -3567,8 +3574,17 @@ impl Render for Reader {
                                         let sentence_height = sentence_end.and_then(|end| text_layout.position_for_index(end))
                                             .map(|end| { let end_y: f32 = end.y.into(); (end_y - y).max(0.) + line_height });
                                         let Some(request) = row_request else {
+                                            let place = |at: gpui::Point<gpui::Pixels>| (f32::from(at.x), f32::from(at.y));
+                                            let drift = if app.reduce_motion() { 0. } else {
+                                                text_layout.position_for_index(0).zip(text_layout.position_for_index(text_end))
+                                                    .map_or(0., |(first, last)| reading_follow::drift(place(position),
+                                                        target as f32 / text_end.max(1) as f32, line_height,
+                                                        place(first), place(last), [bounds.left().into(), bounds.top().into(),
+                                                            bounds.right().into(), bounds.bottom().into()]))
+                                            };
                                             distance.set(reading_follow::line_delta(y, line_height, sentence_height,
-                                                viewport.top().into(), viewport.bottom().into(), follow_position));
+                                                viewport.top().into(), viewport.bottom().into(), follow_position)
+                                                .map(|delta| (delta + drift, line_height)));
                                             return;
                                         };
                                         let height = sentence_height.unwrap_or(line_height);

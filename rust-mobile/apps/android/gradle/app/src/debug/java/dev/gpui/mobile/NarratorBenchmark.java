@@ -74,7 +74,7 @@ public final class NarratorBenchmark extends BroadcastReceiver {
                 try { nextSpeed = nextValue == null ? speed : Float.parseFloat(nextValue); }
                 catch (RuntimeException error) { return; }
                 if (!SpeedProbePolicy.allowed(nextSpeed)) return;
-                if (NarratorPlaybackService.isServiceActive() || !speedProbeRunning.compareAndSet(false, true)) {
+                if (PlaybackState.active || !speedProbeRunning.compareAndSet(false, true)) {
                     emit(run, "speed_probe_result", "{\"complete\":false,\"error\":\"playback service or probe already active\"}");
                     return;
                 }

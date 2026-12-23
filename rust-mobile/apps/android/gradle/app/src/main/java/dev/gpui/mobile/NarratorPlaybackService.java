@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.pm.ServiceInfo;
 import android.content.Context;
 import android.content.Intent;
@@ -43,7 +44,11 @@ public final class NarratorPlaybackService extends MediaSessionService {
     private static volatile NarratorPlaybackService instance;
     // Activity lifecycle and service callbacks are serialized on the main thread.
     private static boolean readerVisible;
-    static boolean isServiceActive() { return instance != null; }
+    /** The reader is going away for good. */
+    static void end(Context context) {
+        context.stopService(new Intent(context, NarratorPlaybackService.class));
+        context.getSystemService(NotificationManager.class).cancel(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID);
+    }
     /** Publish speed changes made by the reader on Media3's application thread. */
     static void playbackSpeedChanged() {
         NarratorPlaybackService service = instance;
@@ -69,6 +74,8 @@ public final class NarratorPlaybackService extends MediaSessionService {
     private final PlaybackJobGate jobs = new PlaybackJobGate();
     private final PendingResume pendingResume = new PendingResume();
     private long lastAcceptedJob;
+    /** The job that another app's sound interrupted, to go on when that ends. */
+    private long focusJob;
     private final VisibilityPlaybackGate visibilityPlayback = new VisibilityPlaybackGate();
     // Mutated on the service main thread, including delayed worker callbacks.
     private final Set<Long> ownedJobs = new HashSet<>();
@@ -77,7 +84,7 @@ public final class NarratorPlaybackService extends MediaSessionService {
         @Override public void onReceive(Context context, Intent intent) {
             // The receiver runs on the service main thread. Apply the pause in
             // this callback so a delayed post cannot pause a replacement job.
-            if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction()) && player!=null) player.pauseForFocus();
+            if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction()) && player!=null) { focusJob=0; player.pauseForFocus(); }
         }
     };
     private void acquireWakeLock() {
@@ -110,25 +117,33 @@ public final class NarratorPlaybackService extends MediaSessionService {
     @Override public void onCreate() {
         super.onCreate();
         instance=this;
+        PlaybackState.active=true;
         IntentFilter noisyFilter=new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
         if(Build.VERSION.SDK_INT>=33) registerReceiver(becomingNoisy,noisyFilter,Context.RECEIVER_EXPORTED);
         else registerReceiver(becomingNoisy,noisyFilter);
         NarratorAudio.attachService(this);
         player=new SpeechPlayer(this);
-        session=new MediaSession.Builder(this,player).build();
+        MediaSession.Builder builder=new MediaSession.Builder(this,player);
+        Intent reader=getPackageManager().getLaunchIntentForPackage(getPackageName());
+        if(reader!=null) builder.setSessionActivity(PendingIntent.getActivity(this,0,reader,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT));
+        session=builder.build();
+        DefaultMediaNotificationProvider notifications=new DefaultMediaNotificationProvider(this);
+        notifications.setSmallIcon(app.narrator.reader.R.drawable.ic_notification);
+        setMediaNotificationProvider(notifications);
         addSession(session);
     }
 
     /** Promote a newly started service before claiming a job or loading audio.
      * Media3 replaces this notification with its media controls once the player
-     * state is published. Existing jobs keep their current media notification.
+     * state is published. A job that is playing keeps its media notification; a
+     * paused one may have lost its foreground state, which Android requires here.
      */
     private void promoteStartingPlayback() {
         String channel = DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID;
         NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         manager.createNotificationChannel(new NotificationChannel(channel, "Playback", NotificationManager.IMPORTANCE_LOW));
         Notification notification = new Notification.Builder(this, channel)
-                .setSmallIcon(android.R.drawable.ic_media_play)
+                .setSmallIcon(app.narrator.reader.R.drawable.ic_notification)
                 .setContentTitle("Narrator")
                 .setContentText("Preparing playback…")
                 .setCategory(Notification.CATEGORY_TRANSPORT)
@@ -143,7 +158,8 @@ public final class NarratorPlaybackService extends MediaSessionService {
     }
 
     @Override public int onStartCommand(@Nullable Intent intent, int flags, int startId) {
-        if (intent != null && ACTION_START.equals(intent.getAction()) && jobs.current() == 0) {
+        if (intent != null && ACTION_START.equals(intent.getAction())
+                && (jobs.current() == 0 || !player.playing)) {
             try {
                 promoteStartingPlayback();
             } catch (RuntimeException error) {
@@ -160,6 +176,7 @@ public final class NarratorPlaybackService extends MediaSessionService {
             // A stale intent must not replace a newer, still-running session.
             if (jobs.accept(job, job != 0 && nativeClaim(job))) {
                 pendingResume.cancel();
+                focusJob = 0;
                 ownedJobs.add(job);
                 lastAcceptedJob = job;
                 NarratorAudio.newSession(job);
@@ -193,7 +210,8 @@ public final class NarratorPlaybackService extends MediaSessionService {
     }
     @Override public void onDestroy() {
         boolean current = instance == this;
-        if(current) instance=null;
+        if(current) { instance=null; PlaybackState.active=false; }
+        if(current && !readerVisible) AppUpdate.appHidden(this);
         unregisterReceiver(becomingNoisy);
         for (long job : ownedJobs) nativeCancelJob(job);
         ownedJobs.clear();
@@ -298,12 +316,26 @@ public final class NarratorPlaybackService extends MediaSessionService {
         });
     }
     /** Focus loss is delivered on the main thread and updates the session. */
-    static void focusLost(long generation) {
+    static void focusLost(long generation, boolean forGood) {
         NarratorPlaybackService service=instance;
         FocusLossGate.Ticket ticket = NarratorAudio.captureFocusLoss(generation);
         if(service!=null && ticket!=null)service.main.post(() -> NarratorAudio.runIfFocusCurrent(ticket, () -> {
-            if(instance==service) service.player.pauseForFocus();
+            if(instance!=service) return;
+            boolean interrupted = service.player.playing && !forGood;
+            service.player.pauseForFocus();
+            if(interrupted) service.focusJob = service.jobs.current(); else if(forGood) service.focusJob = 0;
         }));
+    }
+    /** A call or a spoken direction has ended. Anything the listener did meanwhile takes precedence. */
+    static void focusGained(long generation) {
+        NarratorPlaybackService service=instance;
+        if(service==null || NarratorAudio.captureFocusLoss(generation)==null) return;
+        service.main.post(() -> {
+            long job = service.focusJob;
+            service.focusJob = 0;
+            if(instance==service && job!=0 && service.jobs.isCurrent(job)
+                    && (readerVisible || ReaderPreferences.backgroundPlayback(service))) service.player.resumeForVisibility();
+        });
     }
 
     private static final class SpeechPlayer extends SimpleBasePlayer {
@@ -321,7 +353,8 @@ public final class NarratorPlaybackService extends MediaSessionService {
         void begin(String chapter, String book, String author, boolean startPaused){
             bookTitle=label(book, "Narrator");
             metadata=new MediaMetadata.Builder().setTitle(label(chapter, bookTitle))
-                .setArtist(label(author, "Unknown author")).setAlbumTitle(bookTitle).build();
+                .setArtist(author == null || author.trim().isEmpty() ? bookTitle : bookTitle + " · " + author.trim())
+                .setAlbumTitle(bookTitle).build();
             position=new MediaPositionSupplier(NarratorAudio.currentTrackIdentity(), NarratorAudio::currentTrackIdentity, NarratorAudio::positionMillis);
             ready=true;playing=!startPaused;
             if (startPaused) NarratorAudio.pauseOutput();
@@ -377,6 +410,7 @@ public final class NarratorPlaybackService extends MediaSessionService {
             NarratorPlaybackService service=instance;
             if (service!=null) {
                 service.pendingResume.cancel();
+                service.focusJob=0;
                 service.visibilityPlayback.playbackChanged();
                 long job=service.jobs.current();
                 nativeNavigate(job != 0 ? job : service.lastAcceptedJob, command);
@@ -387,7 +421,7 @@ public final class NarratorPlaybackService extends MediaSessionService {
             nativeInvalidateNavigation();
             NarratorPlaybackService service=instance;
             // An explicit Pause also supersedes an automatic visibility pause.
-            if(service!=null) service.visibilityPlayback.playbackChanged();
+            if(service!=null) { service.visibilityPlayback.playbackChanged(); service.focusJob=0; }
             if(requested){
                 if(service!=null && NarratorAudio.isInterrupted() && service.jobs.current()!=0){
                     service.pendingResume.arm(service.jobs.current());
@@ -400,7 +434,7 @@ public final class NarratorPlaybackService extends MediaSessionService {
         }
         @Override protected ListenableFuture<?> handleStop(){
             nativeInvalidateNavigation();
-            NarratorPlaybackService current=instance;if(current!=null)current.visibilityPlayback.playbackChanged();
+            NarratorPlaybackService current=instance;if(current!=null){current.visibilityPlayback.playbackChanged();current.focusJob=0;}
             nativeCancel();NarratorAudio.interrupt();NarratorPlaybackService service=instance;if(service!=null){service.pendingResume.cancel();service.releaseWakeLock();}ready=false;playing=false;
             return Futures.immediateVoidFuture();
         }

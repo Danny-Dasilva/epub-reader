@@ -206,6 +206,13 @@ extern "system" fn on_hover_event<'local>(
     let Some(inner_adapter) = inner_adapter_from_handle(adapter_handle) else {
         return JNI_FALSE;
     };
+    // Nodes are placed in the window, and the event in the host view.
+    let location = env.new_int_array(2).unwrap();
+    env.call_method(&host, "getLocationInWindow", "([I)V", &[(&location).into()])
+        .unwrap();
+    let mut offset = [0; 2];
+    env.get_int_array_region(&location, 0, &mut offset).unwrap();
+    let (x, y) = (x + offset[0] as jfloat, y + offset[1] as jfloat);
     let mut inner_adapter = inner_adapter.lock().unwrap();
     let Some(events) = inner_adapter.on_hover_event(action, x, y) else {
         return JNI_FALSE;

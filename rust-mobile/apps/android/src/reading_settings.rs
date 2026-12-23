@@ -253,17 +253,31 @@ pub fn theme() -> Theme {
     }).unwrap_or(Theme::Dark)
 }
 
-pub fn set_theme(theme: Theme) -> Result<(), String> {
+pub fn set_theme(theme: Theme) -> Result<(), String> { save_theme(theme.name()) }
+
+pub fn follow_system_theme() -> Result<(), String> { save_theme("system") }
+
+fn save_theme(name: &str) -> Result<(), String> {
     bridge::with_env(|env| {
         let activity = bridge::activity(env)?;
         let class = bridge::find_app_class(env, CLASS)?;
-        let value = env.new_string(theme.name()).map_err(|e| e.to_string())?;
+        let value = env.new_string(name).map_err(|e| e.to_string())?;
         env.call_static_method(
             &class, jni::jni_str!("setTheme"), jni::jni_sig!("(Landroid/app/Activity;Ljava/lang/String;)V"),
             &[JValue::Object(&activity), JValue::Object(&value)],
         ).map_err(|e| e.to_string())?;
         Ok(())
     })
+}
+
+pub fn theme_follows_system() -> bool {
+    bridge::with_env(|env| {
+        let activity = bridge::activity(env)?;
+        let class = bridge::find_app_class(env, CLASS)?;
+        env.call_static_method(&class, jni::jni_str!("themeFollowsSystem"),
+            jni::jni_sig!("(Landroid/app/Activity;)Z"), &[JValue::Object(&activity)])
+            .and_then(|value| value.z()).map_err(|e| e.to_string())
+    }).unwrap_or(false)
 }
 
 /// Persist a user-selected imported appearance in one SharedPreferences edit.

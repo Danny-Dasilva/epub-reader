@@ -63,9 +63,35 @@ public class GpuiInputActivity extends NativeActivity {
         super.onStop();
     }
 
+    /**
+     * The native side starts once per process, so a later reader could not open
+     * in this one. End the process with the reader; speech stops with it.
+     */
+    @Override protected void onDestroy() {
+        super.onDestroy();
+        NarratorPlaybackService.end(this);
+        // A change that no activity can handle itself, such as another
+        // navigation style. Start again instead of closing under the reader.
+        if (isChangingConfigurations() && !isFinishing()) {
+            startActivity(new android.content.Intent(this, GpuiInputActivity.class)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK | android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK));
+        }
+        android.os.Process.killProcess(android.os.Process.myPid());
+    }
+
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
         if (!focused) applyTimelineInput(false);
+    }
+
+    @Override public void onConfigurationChanged(android.content.res.Configuration next) {
+        super.onConfigurationChanged(next);
+        ImeViewportProbe.systemDark(this);
+    }
+
+    /** A short tick for the main transport buttons. Android skips it when touch feedback is off. */
+    public void gpuiTick() {
+        runOnUiThread(() -> getWindow().getDecorView().performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY));
     }
 
     public void gpuiSetTimelineInputUnbuffered(boolean active) {
@@ -95,6 +121,8 @@ public class GpuiInputActivity extends NativeActivity {
     }
 
     @Override protected void onCreate(Bundle state) {
+        Diagnostics.install(this);
+        ModelInstaller.removeUnfinished(this);
         // NativeActivity's dlopen alone does not register JNI native methods.
         try {
             String library = getPackageManager().getActivityInfo(getComponentName(),

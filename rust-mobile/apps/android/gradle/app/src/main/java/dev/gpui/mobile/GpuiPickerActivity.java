@@ -86,9 +86,10 @@ public class GpuiPickerActivity extends Activity {
         ArrayList<String> uris = null;
         if (requestCode == REQUEST_CODE && resultCode == RESULT_OK && data != null) {
             uris = extractUris(data);
-            // The transparent picker activity finishes before Rust reads the
-            // URI. Hold the document grant until it has been copied.
-            int flags = data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION;
+            // The transparent picker activity finishes before Rust uses the
+            // URI. Hold the document grant until it has been copied or written.
+            int flags = data.getFlags()
+                    & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
             if (uris != null && flags != 0) for (String uri : uris) {
                 try { getContentResolver().takePersistableUriPermission(Uri.parse(uri), flags); }
                 catch (SecurityException ignored) { /* provider may offer only a transient grant */ }
@@ -97,6 +98,16 @@ public class GpuiPickerActivity extends Activity {
 
         deliverResult(uris);
         finish();
+    }
+
+    /** Android may close this with its task. The caller must not wait for ever. */
+    @Override
+    protected void onDestroy() {
+        if (isFinishing() && mWaitingForResult) {
+            mWaitingForResult = false;
+            deliverResult(null);
+        }
+        super.onDestroy();
     }
 
     @Override

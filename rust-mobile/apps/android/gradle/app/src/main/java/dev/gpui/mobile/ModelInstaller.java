@@ -156,6 +156,22 @@ public final class ModelInstaller {
         return SESSION.run(token -> install(context, model, accepted, token, null));
     }
 
+    private static final java.util.regex.Pattern UNFINISHED = java.util.regex.Pattern.compile(
+            "\\.(?!.*-backup-).+-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");
+
+    /** Delete downloads that an earlier process left unfinished. Installs of this process are newer. */
+    static void removeUnfinished(Context context) {
+        long started = System.currentTimeMillis() - 60_000;
+        File root = new File(context.getFilesDir(), "models");
+        new Thread(() -> {
+            File[] files = root.listFiles();
+            if (files == null) return;
+            for (File file : files) {
+                if (UNFINISHED.matcher(file.getName()).matches() && file.lastModified() < started) deleteTree(file);
+            }
+        }, "narrator-model-cleanup").start();
+    }
+
     /** Caller supplies a cancellation token and optional progress listener. */
     public static void install(Context context, Model model, boolean acceptNonCommercial,
                                AtomicBoolean cancelled, Progress progress) throws IOException {
