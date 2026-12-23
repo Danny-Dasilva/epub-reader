@@ -127,8 +127,8 @@ narration times. Estimates use generated sentence durations as they become
 available; the initial five-second-per-sentence estimate is marked rough.
 The current chapter and estimated page are shown alongside those statistics;
 pages use the web reader's 250-words-per-page calculation, not fixed EPUB pages.
-Follow can position each new spoken sentence at the top or center of the
-reading area. A manual scroll temporarily suspends follow for one sentence
+Follow keeps the spoken line at the top or center of the reading area and
+glides to the next line. A manual scroll temporarily suspends follow for one sentence
 advance; the follow control resumes it immediately. The enabled state and
 position are saved locally.
 See the [statistics validation](../../benchmarks/results/desktop-stats-final/README.md).
